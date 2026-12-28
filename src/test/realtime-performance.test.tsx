@@ -55,6 +55,8 @@ vi.mock('../features/roster/db',()=>({clearPreparedSchedule:vi.fn()}));
 vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:vi.fn(),downloadUltrasoundReport:vi.fn()}));
 vi.mock('../features/sessions/management',()=>({clearSessionSchedule:vi.fn(),deleteSession:vi.fn()}));
 
+vi.mock('../lib/time',async original=>({...await original<typeof import('../lib/time')>(),taiwanToday:()=>'2026-10-07'}));
+
 import App from '../App';
 
 const baseTime='2026-10-07T00:00:00Z';
@@ -100,7 +102,7 @@ function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>
 describe('App → Console Realtime request counters',()=>{
   beforeEach(()=>{
     actEnvironment.IS_REACT_ACT_ENVIRONMENT=true;vi.useFakeTimers();
-    remote.channels.clear();localStorage.clear();
+    remote.channels.clear();localStorage.clear();localStorage.setItem('itri-current-session','counter-a');
     remote.sessions=[session(),session('counter-b')];remote.participants=new Map(remote.sessions.map(value=>[value.id,[person(value.id)]]));
     remote.getSession.mockReset().mockResolvedValue({data:{session:{user:{id:'counter-user',email:'counter@example.test'}}}});
     remote.onAuthStateChange.mockReset().mockReturnValue({data:{subscription:{unsubscribe:vi.fn()}}});

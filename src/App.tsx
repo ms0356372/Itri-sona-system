@@ -6,6 +6,8 @@ import {signIn,signOut} from './features/auth/service';
 import {createSession,listSessions} from './features/sessions/service';
 import {RoomCountField} from './features/sessions/RoomCountField';
 import {SessionRoomCountEditor} from './features/sessions/SessionRoomCountEditor';
+import {SessionList} from './features/sessions/SessionList';
+import {defaultWorkSession,groupSessionsByDate,sessionDateGroups,sessionDateLabels} from './features/sessions/sessionDates';
 import {DEFAULT_ROOM_COUNT,getRoomCount,isValidRoomCount} from './features/room/status';
 import {listParticipants} from './features/schedule/service';
 import {RosterManager} from './features/roster/RosterManager';
@@ -80,7 +82,7 @@ export default function App(){
       if(!workAccess.current.ready||context.version!==workAccess.current.version||request!==sessionRequest.current)return;
       if(leaseContext.current&&!values.some(value=>value.id===leaseContext.current?.session.id))leaseContext.current=null;
       setSessions(values);
-      setCurrent(previous=>values.find(x=>x.id===previous?.id)??values.find(x=>x.id===leaseContext.current?.session.id)??values.find(x=>x.id===localStorage.getItem('itri-current-session'))??values[0]??null);
+      setCurrent(previous=>values.find(x=>x.id===previous?.id)??values.find(x=>x.id===leaseContext.current?.session.id)??values.find(x=>x.id===localStorage.getItem('itri-current-session'))??defaultWorkSession(values,taiwanToday()));
     }catch(error){
       if(context.version===workAccess.current.version&&workAccess.current.ready)throw error;
     }
@@ -187,15 +189,18 @@ export default function App(){
   const canManageRegistration=()=>workAccess.current.ready&&workAccess.current.userId===userId&&canUsePage(workAccess.current.permissions,'registration');
   const registrationNotice=(message:string)=>{if(canManageRegistration())setNotice(message);};
   const currentParticipants=participants.filter(person=>person.sessionId===current?.id);
+  const workSessionGroups=effectivePage==='registration'?null:groupSessionsByDate(sessions,taiwanToday());
   const labels:Record<WorkPage,string>={registration:'健檢報到站',console:'超音波控制台',room:'超音波診間'};
   return <Shell room={effectivePage==='room'} navigation={<nav className="system-navigation" aria-label="工作站導覽">
     {allowedPages.map(value=><button key={value} className={effectivePage===value?'is-active':''} onClick={()=>{if(canUsePage(access.permissions,value))setPage(value);}}>{labels[value]}</button>)}
   </nav>} header={header}>
     {notice&&<Notice text={notice} clear={()=>setNotice('')}/>}
-    {effectivePage!=='registration'&&<label className="mb-3 flex flex-wrap items-center gap-2 text-sm font-bold text-slate-700">
+    {workSessionGroups&&<label className="mb-3 flex flex-wrap items-center gap-2 text-sm font-bold text-slate-700">
       工作場次<select className="input min-h-10 w-auto max-w-full" aria-label="工作場次" value={current?.id??''} onChange={event=>selectSession(event.target.value)}>
         <option value="">選擇場次</option>
-        {sessions.map(value=><option key={value.id} value={value.id}>{value.sessionDate}｜{value.companyName}</option>)}
+        {sessionDateGroups.map(group=>workSessionGroups[group].length>0&&<optgroup key={group} label={sessionDateLabels[group]}>
+          {workSessionGroups[group].map(value=><option key={value.id} value={value.id}>{value.sessionDate}｜{value.companyName}{value.status==='closing'?'｜關閉處理中':''}</option>)}
+        </optgroup>)}
       </select>
     </label>}
     {effectivePage==='registration'?<Registration authId={auth.user.id} sessions={sessions} current={current} participants={currentParticipants} onSelect={selectSession} onCreated={async session=>{
@@ -218,8 +223,26 @@ function Login({onLogin,busy}:{onLogin:(email:string,password:string)=>Promise<v
 function Registration({authId,sessions,current,participants,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;sessions:Session[];current:Session|null;participants:Participant[];onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(deleted:boolean,message:string,participantsChanged?:boolean)=>Promise<void>;setNotice:(s:string)=>void}){
   const[view,setView]=useState<'work'|'sessions'|'roster'>('work');const[date,setDate]=useState(taiwanToday);const[company,setCompany]=useState('');const[roomCount,setRoomCount]=useState(DEFAULT_ROOM_COUNT);const[workflowMode,setWorkflowMode]=useState<WorkflowMode>('standard');const[busy,setBusy]=useState(false);const[manage,setManage]=useState(false);const simple=isSimpleSession(current);
   if(view==='roster')return <section><ManagementHeader title="名單管理" onBack={()=>setView('work')}/>{current?<RosterManager key={current.id} current={current} participants={participants} onUploaded={onImported} setNotice={setNotice}/>:<Empty text="請先到場次管理建立或選擇場次。"/>}</section>;
-  if(view==='sessions')return <section><ManagementHeader title="場次管理" onBack={()=>setView('work')}/><div className="mx-auto grid max-w-4xl gap-5 lg:grid-cols-2"><div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><h3 className="text-lg font-black">建立今日場次</h3><label className="block"><span className="label">公司名稱</span><input className="input" value={company} onChange={e=>setCompany(e.target.value)}/></label><label className="block"><span className="label">健檢日期</span><input type="date" className="input" value={date} onChange={e=>setDate(e.target.value)}/></label><WorkflowModeField value={workflowMode} onChange={setWorkflowMode} disabled={busy}/><RoomCountField value={roomCount} onChange={setRoomCount} disabled={busy}/><button disabled={busy||!company.trim()||!date||!isValidRoomCount(roomCount)} className="primary w-full disabled:opacity-40" onClick={async()=>{setBusy(true);try{await onCreated(await createSession(company,date,authId,roomCount,workflowMode));setCompany('');setRoomCount(DEFAULT_ROOM_COUNT);setWorkflowMode('standard');}catch(e){setNotice(friendlyError(e));}finally{setBusy(false);}}}>建立場次</button></div><div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><h3 className="text-lg font-black">選擇既有場次</h3><select className="input" aria-label="目前場次" value={current?.id??''} onChange={e=>onSelect(e.target.value)}><option value="">選擇既有場次</option>{sessions.map(s=><option value={s.id} key={s.id}>{s.sessionDate}｜{s.companyName}{isSimpleSession(s)?'｜簡易模式':''}｜超音波診間：{getRoomCount(s.roomCount)}間</option>)}</select>{current&&<><SessionRoomCountEditor key={current.id} session={current} onSaved={async updated=>{await onManaged(false,`超音波診間數量已更新為 ${getRoomCount(updated.roomCount)} 間。`,false);}}/><SessionExportPanel session={current} participants={participants} setNotice={setNotice}/><button className="secondary w-full border-amber-400 text-amber-900" onClick={()=>setManage(true)}><Settings size={18}/>{simple?'清除資料或刪除場次':'清除排程或刪除場次'}</button></>}</div></div>{manage&&current&&<SessionManager session={current} participants={participants} onClose={()=>setManage(false)} onDone={async(deleted,message)=>{await onManaged(deleted,message);setManage(false);}}/>}</section>;
-  return <section className="registration-workspace"><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-2xl font-black">健檢報到站</h2><p className="mt-1 text-base font-bold text-teal-900">{current?`${current.companyName} ｜ ${current.sessionDate.replaceAll('-','/')} ｜ ${simple?'簡易模式｜已報到':'今日排程'} ${simple?participants.filter(person=>person.checkedInAt).length:participants.length} 人`:'尚未選擇今日場次'}</p></div><div className="flex gap-2"><button className="secondary" onClick={()=>setView('sessions')}><Settings size={18}/>場次管理</button><button className="secondary" onClick={()=>setView('roster')}><ClipboardList size={18}/>名單管理</button></div></div>{current&&<RoomStatusOverview sessionId={current.id} roomCount={current.roomCount}/>}<WorkflowCheckin key={current?.id??'no-session'} current={current} participants={participants} onSuccess={onCheckedIn} setNotice={setNotice}/></section>
+  if(view==='sessions')return <section>
+    <ManagementHeader title="場次管理" onBack={()=>setView('work')}/>
+    <div className="mx-auto grid max-w-4xl items-start gap-5 lg:grid-cols-2">
+      <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><h3 className="text-lg font-black">建立今日場次</h3><label className="block"><span className="label">公司名稱</span><input className="input" value={company} onChange={e=>setCompany(e.target.value)}/></label><label className="block"><span className="label">健檢日期</span><input type="date" className="input" value={date} onChange={e=>setDate(e.target.value)}/></label><WorkflowModeField value={workflowMode} onChange={setWorkflowMode} disabled={busy}/><RoomCountField value={roomCount} onChange={setRoomCount} disabled={busy}/><button disabled={busy||!company.trim()||!date||!isValidRoomCount(roomCount)} className="primary w-full disabled:opacity-40" onClick={async()=>{setBusy(true);try{await onCreated(await createSession(company,date,authId,roomCount,workflowMode));setCompany('');setRoomCount(DEFAULT_ROOM_COUNT);setWorkflowMode('standard');}catch(e){setNotice(friendlyError(e));}finally{setBusy(false);}}}>建立場次</button></div>
+      <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
+        <SessionList sessions={sessions} current={current} onSelect={onSelect}/>
+        {current&&<div className="space-y-4 break-words border-t border-slate-200 pt-4" aria-label="當前選取場次">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-lg font-black">當前選取場次</h3>
+            <button type="button" className="secondary min-h-10 px-3 text-sm" onClick={()=>onSelect('')}>取消選取場次</button>
+          </div>
+          <SessionRoomCountEditor key={current.id} session={current} onSaved={async updated=>{await onManaged(false,`超音波診間數量已更新為 ${getRoomCount(updated.roomCount)} 間。`,false);}}/>
+          <SessionExportPanel session={current} participants={participants} setNotice={setNotice}/>
+          <button className="secondary w-full border-amber-400 text-amber-900" onClick={()=>setManage(true)}><Settings size={18}/>{simple?'清除資料或刪除場次':'清除排程或刪除場次'}</button>
+        </div>}
+      </div>
+    </div>
+    {manage&&current&&<SessionManager session={current} participants={participants} onClose={()=>setManage(false)} onDone={async(deleted,message)=>{await onManaged(deleted,message);setManage(false);}}/>}
+  </section>;
+  return <section className="registration-workspace"><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-2xl font-black">健檢報到站</h2><p className="mt-1 text-base font-bold text-teal-900">{current?`${current.companyName} ｜ ${current.sessionDate.replaceAll('-','/')} ｜ ${simple?'簡易模式｜已報到':'今日排程'} ${simple?participants.filter(person=>person.checkedInAt).length:participants.length} 人`:'請選擇工作場次'}</p></div><div className="flex gap-2"><button className="secondary" onClick={()=>setView('sessions')}><Settings size={18}/>場次管理</button><button className="secondary" onClick={()=>setView('roster')}><ClipboardList size={18}/>名單管理</button></div></div>{current&&<RoomStatusOverview sessionId={current.id} roomCount={current.roomCount}/>}<WorkflowCheckin key={current?.id??'no-session'} current={current} participants={participants} onSuccess={onCheckedIn} setNotice={setNotice}/></section>
 }
 function SessionExportPanel({session,participants,setNotice}:{session:Session;participants:Participant[];setNotice:(message:string)=>void}){
   const[exporting,setExporting]=useState<'checkin'|'ultrasound'|null>(null);const report=buildCheckinReport(participants);const exportActive=useRef(true);const simple=isSimpleSession(session);

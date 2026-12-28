@@ -44,6 +44,7 @@ vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:vi.fn(),d
 
 import App from '../App';
 import {taiwanToday} from '../lib/time';
+import {clearSessionSchedule,deleteSession} from '../features/sessions/management';
 
 const TEST_TODAY='2026-10-07';
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
@@ -73,9 +74,14 @@ function creation(container:HTMLElement){
   return heading.parentElement;
 }
 function countInput(container:HTMLElement){return creation(container).querySelector<HTMLInputElement>('input[type="number"]')!;}
-function selection(container:HTMLElement){return container.querySelector<HTMLSelectElement>('select[aria-label="目前場次"]')!;}
+function sessionRows(container:HTMLElement){
+  return Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="場次列表"] button'));
+}
+function selectedRow(container:HTMLElement){return sessionRows(container).find(row=>row.getAttribute('aria-pressed')==='true')!;}
 async function select(container:HTMLElement,id:string){
-  await act(async()=>{const element=selection(container);element.value=id;element.dispatchEvent(new Event('change',{bubbles:true}));});
+  const row=sessionRows(container).find(row=>row.value===id);
+  if(!row)throw new Error(`找不到場次 ${id}`);
+  await act(async()=>{row.click();});
 }
 async function manage(container:HTMLElement){await click(container,'場次管理');}
 async function settleRefresh(){await act(async()=>{await new Promise(resolve=>setTimeout(resolve,110));});}
@@ -123,8 +129,8 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     expect(Array.from(card.querySelectorAll('li')).map(element=>element.textContent)).toEqual(Array.from({length:roomCount},(_,index)=>`診間${index+1}`));
     await click(container,'建立場次');
     expect(remote.createSession).toHaveBeenCalledExactlyOnceWith('測試公司',expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),'staff-1',roomCount,'standard');
-    expect(selection(container).value).toBe('created-session');
-    expect(selection(container).selectedOptions[0].textContent).toContain(`超音波診間：${roomCount}間`);
+    expect(selectedRow(container).value).toBe('created-session');
+    expect(selectedRow(container).textContent).toContain(`超音波診間：${roomCount}間`);
     expect(countInput(container).value).toBe('4');
     expect(container.textContent).toContain('場次建立成功。');
   });
@@ -141,9 +147,10 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
 
   it('場次列表顯示各自診間數量，切換場次與工作站都使用選擇的設定',async()=>{
     remote.sessions=[session(),session({id:'session-b',companyName:'另一公司',roomCount:8}),session({id:'legacy',companyName:'舊場次',roomCount:null})];
+    localStorage.setItem('itri-current-session','session-a');
     const container=await mount();expect(currentCount(container)).toBe('3');await manage(container);
-    expect(Array.from(selection(container).options).map(option=>option.textContent)).toEqual([
-      '選擇既有場次','2026-10-07｜ITRI｜超音波診間：3間','2026-10-07｜另一公司｜超音波診間：8間','2026-10-07｜舊場次｜超音波診間：4間',
+    expect(sessionRows(container).map(row=>row.textContent)).toEqual([
+      'ITRI2026-10-07｜標準模式｜超音波診間：3間進行中｜目前選取','另一公司2026-10-07｜標準模式｜超音波診間：8間進行中','舊場次2026-10-07｜標準模式｜超音波診間：4間進行中',
     ]);
     await select(container,'session-b');
     expect(container.querySelector<HTMLFormElement>('form')?.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('8');
@@ -152,6 +159,132 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await click(container,'超音波診間');expect(currentCount(container)).toBe('8');
     await click(container,'健檢報到站');await manage(container);await select(container,'legacy');
     await click(container,'返回報到站');expect(currentCount(container)).toBe('4');
+  });
+
+  it('150 筆場次的搜尋與日期分類只改列表，篩選外的選取仍可管理',async()=>{
+    remote.sessions=[
+      session({id:'future',companyName:'甲公司 ACME',sessionDate:'2026-10-09',workflowMode:'simple',roomCount:5}),
+      session({companyName:'甲公司 ACME'}),
+      session({id:'past',companyName:'甲公司 ACME',sessionDate:'2026-10-06',status:'closing'}),
+      ...Array.from({length:147},(_,i)=>session({id:`other-${i}`,companyName:`測試公司 ${i}`,sessionDate:'2026-10-08'})),
+    ];
+    localStorage.setItem('itri-current-session','future');
+    const container=await mount();await manage(container);
+    const search=container.querySelector<HTMLInputElement>('[placeholder="搜尋公司名稱"]')!;
+    const details=container.querySelector('[aria-label="當前選取場次"]')!;
+    const ids=()=>sessionRows(container).map(row=>row.value);
+    expect(button(container,'今日場次（1）').getAttribute('aria-pressed')).toBe('true');
+    expect(ids()).toEqual(['session-a']);
+    expect(container.textContent).toContain('目前場次不在篩選結果');
+    expect(details.textContent).toContain('2026-10-09');
+    expect(details.textContent).toContain('簡易模式');
+    expect(details.textContent).toContain('超音波診間：5間');
+    expect(details.textContent).toContain('匯出今日超音波狀況');
+    expect(details.textContent).toContain('清除資料或刪除場次');
+    await click(container,'全部（150）');
+    await input(search,'  acMe  ');
+    expect(ids()).toEqual(['session-a','future','past']);
+    await click(container,'未來場次（148）');
+    expect(ids()).toEqual(['future']);
+    await select(container,'future');
+    await click(container,'過去場次（1）');
+    expect(ids()).toEqual(['past']);
+    expect(sessionRows(container)[0].textContent).toContain('關閉處理中');
+    await input(search,'不存在');
+    expect(container.textContent).toContain('沒有符合條件的場次');
+    expect(details.textContent).toContain('2026-10-09');
+    expect(localStorage.getItem('itri-current-session')).toBe('future');
+    expect(remote.listSessions).toHaveBeenCalledOnce();
+    expect(remote.listParticipants).toHaveBeenCalledExactlyOnceWith('future');
+    expect(remote.subscribeParticipants).toHaveBeenCalledTimes(1);
+    expect(remote.subscribeSessions).toHaveBeenCalledTimes(1);
+    await input(search,'');
+    await select(container,'past');
+    expect(remote.listParticipants).toHaveBeenLastCalledWith('past');
+    expect(selectedRow(container).value).toBe('past');
+    await click(container,'返回報到站');await manage(container);
+    expect(ids()).toEqual(['session-a']);
+    expect(container.querySelector('[aria-label="當前選取場次"]')?.textContent).toContain('2026-10-06');
+  });
+
+  it('工作場次依今日、未來、過去分組，唯一今日進行中優先於首筆未來場次',async()=>{
+    remote.sessions=[
+      session({id:'future',sessionDate:'2026-10-09'}),
+      session({id:'near',sessionDate:'2026-10-08'}),
+      session({id:'closing',status:'closing'}), session(),
+      session({id:'past',sessionDate:'2026-10-06'}),
+    ];
+    localStorage.setItem('itri-current-session','已不存在');
+    const container=await mount();
+    expect(remote.listParticipants).toHaveBeenCalledExactlyOnceWith('session-a');
+    await click(container,'超音波控制台');
+    const work=container.querySelector<HTMLSelectElement>('[aria-label="工作場次"]')!;
+    expect(Array.from(work.querySelectorAll('optgroup'),group=>[group.label,Array.from(group.children,option=>(option as HTMLOptionElement).value)])).toEqual([
+      ['今日場次',['closing','session-a']],['未來場次',['near','future']],['過去場次',['past']],
+    ]);
+    for(const id of ['future','past','session-a']){
+      await act(async()=>{work.value=id;work.dispatchEvent(new Event('change',{bubbles:true}));});
+      expect(remote.listParticipants).toHaveBeenLastCalledWith(id);
+    }
+    remote.sessions.unshift(session({id:'new-today'}));
+    vi.mocked(taiwanToday).mockReturnValue('2026-10-08');
+    localStorage.setItem('itri-current-session','near');
+    await broadcast();
+    expect(work.value).toBe('session-a');
+    expect(remote.listParticipants).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([false,true])('無今日進行中或有多個今日進行中（%s）時保持未選擇',async multiple=>{
+    remote.sessions=[session({id:'future',sessionDate:'2026-10-09'}),session({id:'closing',status:'closing'}),session({id:'past',sessionDate:'2026-10-06'})];
+    if(multiple)remote.sessions.push(session(),session({id:'another'}));
+    const container=await mount();
+    expect(container.textContent).toContain('請選擇工作場次');
+    expect(remote.listParticipants).not.toHaveBeenCalled();
+    expect(localStorage.getItem('itri-current-session')).toBeNull();
+    await manage(container);
+    expect(selectedRow(container)).toBeUndefined();
+    expect(container.querySelector('[aria-label="當前選取場次"]')).toBeNull();
+  });
+
+  it('主動建立未來場次後仍選取新場次，可在詳細區取消選取',async()=>{
+    const container=await mount();await manage(container);
+    const card=creation(container);
+    await input(card.querySelector<HTMLInputElement>('input:not([type])')!,'未來測試公司');
+    await input(card.querySelector<HTMLInputElement>('input[type="date"]')!,'2026-10-20');
+    await click(container,'建立場次');
+    expect(remote.createSession).toHaveBeenCalledExactlyOnceWith('未來測試公司','2026-10-20','staff-1',4,'standard');
+    expect(remote.listParticipants).toHaveBeenLastCalledWith('created-session');
+    expect(container.querySelector('[aria-label="當前選取場次"]')?.textContent).toContain('未來測試公司');
+    expect(container.textContent).toContain('目前場次不在篩選結果');
+    await click(container,'取消選取場次');
+    await click(container,'未來場次（1）');
+    expect(container.querySelector('[aria-label="當前選取場次"]')).toBeNull();
+    expect(remote.listParticipants).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['clear','delete'] as const)('篩選外的目前場次仍依原確認字串執行 %s，目標為原場次',async action=>{
+    remote.sessions=[session(),session({id:'past',companyName:'過去測試公司',sessionDate:'2026-10-06'})];
+    localStorage.setItem('itri-current-session','past');
+    vi.mocked(clearSessionSchedule).mockReset().mockResolvedValue(undefined);
+    vi.mocked(deleteSession).mockReset().mockImplementation(async id=>{
+      remote.sessions=remote.sessions.filter(row=>row.id!==id);
+    });
+    const container=await mount();await manage(container);
+    expect(container.textContent).toContain('目前場次不在篩選結果');
+    await click(container,'清除排程或刪除場次');
+    const dialog=container.querySelector<HTMLElement>('[aria-label="管理場次"]')!;
+    const deleting=action==='delete';
+    const phrase=deleting?'刪除場次':'清除排程';
+    const confirm=deleting?'確認刪除':'確認清除';
+    await click(dialog,deleting?'刪除整個場次':'清除今日排程');
+    expect(dialog.textContent).toContain('公司：過去測試公司');
+    expect(dialog.textContent).toContain('日期：2026-10-06');
+    expect(dialog.textContent).toContain(`請輸入「${phrase}」以確認`);
+    expect(button(dialog,confirm).disabled).toBe(true);
+    await input(dialog.querySelector('input')!,phrase);
+    await click(dialog,confirm);
+    expect(deleting?deleteSession:clearSessionSchedule).toHaveBeenCalledExactlyOnceWith('past');
+    expect(deleting?clearSessionSchedule:deleteSession).not.toHaveBeenCalled();
   });
 
   it('儲存編輯後重新載入場次，報到站取得已儲存數量',async()=>{
@@ -164,7 +297,7 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await input(editor.querySelector<HTMLInputElement>('input[type="number"]')!,'6');
     await act(async()=>{editor.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));});
     expect(remote.updateSessionRoomCount).toHaveBeenCalledExactlyOnceWith('session-a',6);
-    expect(selection(container).selectedOptions[0].textContent).toContain('超音波診間：6間');
+    expect(selectedRow(container).textContent).toContain('超音波診間：6間');
     expect(container.textContent).toContain('超音波診間數量已更新為 6 間。');
     await click(container,'返回報到站');expect(currentCount(container)).toBe('6');
   });
@@ -172,6 +305,7 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
   it('歷史日期的 active 場次診間數量唯讀，禁止儲存或直接提交',async()=>{
     remote.sessions=[session({sessionDate:'2026-10-06',roomCount:6})];
     expect(taiwanToday()).toBe(TEST_TODAY);
+    localStorage.setItem('itri-current-session','session-a');
     const container=await mount();await manage(container);
     const editor=container.querySelector<HTMLFormElement>('form')!;
     const count=editor.querySelector<HTMLInputElement>('input[type="number"]')!;
@@ -189,7 +323,7 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await click(first,'超音波控制台');await manage(second);
     remote.sessions[0].roomCount=6;await broadcast();
     expect(currentCount(first)).toBe('6');
-    expect(selection(second).selectedOptions[0].textContent).toContain('超音波診間：6間');
+    expect(selectedRow(second).textContent).toContain('超音波診間：6間');
     expect(second.querySelector<HTMLFormElement>('form')?.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('6');
     await click(second,'返回報到站');expect(currentCount(second)).toBe('6');
     remote.sessions[0].roomCount=2;await broadcast();
@@ -210,13 +344,14 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await act(async()=>{resolveEarlier(earlierSnapshot);});
     expect(currentCount(container)).toBe('6');
     await manage(container);
-    expect(selection(container).selectedOptions[0].textContent).toContain('超音波診間：6間');
+    expect(selectedRow(container).textContent).toContain('超音波診間：6間');
     expect(container.querySelector<HTMLFormElement>('form')?.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('6');
     expect(remote.listSessions).toHaveBeenCalledTimes(3);
   });
 
   it('切換場次後，舊場次受檢者查詢延遲回覆不會污染新場次名單',async()=>{
     remote.sessions=[session(),session({id:'session-b',companyName:'另一公司',roomCount:6})];
+    localStorage.setItem('itri-current-session','session-a');
     let resolveEarlier!:(values:Participant[])=>void;
     remote.listParticipants.mockImplementation((id:string)=>id==='session-a'?new Promise<Participant[]>(resolve=>{resolveEarlier=resolve;}):Promise.resolve([participant('session-b')]));
     const container=await mount();
@@ -233,6 +368,7 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
 
   it('其他平板刪除目前場次後，自動切到另一場次且讀取中不顯示舊受檢者',async()=>{
     remote.sessions=[session(),session({id:'session-b',companyName:'另一公司',roomCount:2})];
+    localStorage.setItem('itri-current-session','session-a');
     let resolveNext!:(values:Participant[])=>void;
     remote.listParticipants.mockImplementation((id:string)=>id==='session-a'?Promise.resolve([participant('session-a')]):new Promise<Participant[]>(resolve=>{resolveNext=resolve;}));
     const container=await mount();expect(container.textContent).toContain('session-a 受檢者');
@@ -263,8 +399,9 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
 
   it('focus背景確認保留管理畫面，場次Realtime更新歷史數量且維持唯讀',async()=>{
     remote.sessions=[session({id:'historical-session',status:'closed',roomCount:2})];
+    localStorage.setItem('itri-current-session','historical-session');
     const container=await mount();await manage(container);
-    expect(selection(container).selectedOptions[0].textContent).toContain('超音波診間：2間');
+    expect(selectedRow(container).textContent).toContain('超音波診間：2間');
     const editor=container.querySelector<HTMLFormElement>('form')!;
     expect(editor.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('2');
     expect(editor.querySelector<HTMLInputElement>('input[type="number"]')?.disabled).toBe(true);
@@ -274,10 +411,10 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await act(async()=>{window.dispatchEvent(new Event('focus'));});
     await settleRefresh();
     expect(editor.isConnected).toBe(true);
-    expect(selection(container).selectedOptions[0].textContent).toContain('超音波診間：2間');
+    expect(selectedRow(container).textContent).toContain('超音波診間：2間');
     expect(button(container,'儲存診間數量').disabled).toBe(true);
     await broadcast();
-    expect(selection(container).selectedOptions[0].textContent).toContain('超音波診間：3間');
+    expect(selectedRow(container).textContent).toContain('超音波診間：3間');
     expect(editor.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('3');
     expect(container.querySelector<HTMLFormElement>('form')?.querySelector<HTMLInputElement>('input[type="number"]')?.disabled).toBe(true);
     await click(container,'返回報到站');expect(currentCount(container)).toBe('3');

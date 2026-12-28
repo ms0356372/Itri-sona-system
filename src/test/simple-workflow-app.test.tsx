@@ -38,6 +38,8 @@ vi.mock('../features/sessions/management',()=>({clearSessionSchedule:vi.fn(),del
 vi.mock('../features/examination/service',()=>({listExaminations:vi.fn()}));
 vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:vi.fn(),downloadUltrasoundReport:vi.fn()}));
 
+vi.mock('../lib/time',async original=>({...await original<typeof import('../lib/time')>(),taiwanToday:()=>'2026-10-07'}));
+
 import App from '../App';
 
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
@@ -67,9 +69,9 @@ function creation(container:HTMLElement){
   if(!heading?.parentElement)throw new Error('找不到建立場次畫面。');return heading.parentElement;
 }
 function radio(container:HTMLElement,mode:WorkflowMode){return creation(container).querySelector<HTMLInputElement>(`input[type="radio"][value="${mode}"]`)!;}
-function selection(container:HTMLElement){return container.querySelector<HTMLSelectElement>('select[aria-label="目前場次"]')!;}
+function selectedRow(container:HTMLElement){return container.querySelector<HTMLButtonElement>('[aria-label="場次列表"] button[aria-pressed="true"]')!;}
 async function select(container:HTMLElement,id:string){
-  await act(async()=>{const element=selection(container);element.value=id;element.dispatchEvent(new Event('change',{bubbles:true}));});
+  await act(async()=>{container.querySelector<HTMLButtonElement>(`[aria-label="場次列表"] button[value="${id}"]`)!.click();});
 }
 function statistics(container:HTMLElement){
   return Object.fromEntries(Array.from(container.querySelectorAll('dl dt')).map(element=>[element.textContent,element.nextElementSibling?.textContent]));
@@ -117,7 +119,7 @@ describe('App 標準與簡易場次模式分流',()=>{
     await input(creation(container).querySelector<HTMLInputElement>('input:not([type])')!,'簡易公司');
     await input(creation(container).querySelector<HTMLInputElement>('input[type="number"]')!,'6');await click(container,'建立場次');
     expect(remote.createSession).toHaveBeenCalledExactlyOnceWith('簡易公司',expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),'staff-1',6,'simple');
-    expect(selection(container).value).toBe('created-session');expect(selection(container).selectedOptions[0].textContent).toContain('簡易模式');
+    expect(selectedRow(container).value).toBe('created-session');expect(selectedRow(container).textContent).toContain('簡易模式');
     expect(radio(container,'standard').checked).toBe(true);expect(radio(container,'simple').checked).toBe(false);
     expect(statistics(container)).toMatchObject({'場次模式':'簡易模式','超音波診間':'6間','已報到':'0 人'});
     expect(statistics(container)).not.toHaveProperty('今日排程');expect(statistics(container)).not.toHaveProperty('未報到');

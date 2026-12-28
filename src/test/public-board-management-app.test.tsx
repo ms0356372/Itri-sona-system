@@ -49,6 +49,8 @@ vi.mock('../features/sessions/management',()=>({clearSessionSchedule:vi.fn(),del
 vi.mock('../features/examination/service',()=>({listExaminations:vi.fn()}));
 vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:vi.fn(),downloadUltrasoundReport:vi.fn()}));
 
+vi.mock('../lib/time',async original=>({...await original<typeof import('../lib/time')>(),taiwanToday:()=>'2026-10-15'}));
+
 import App from '../App';
 
 const tokenA='a'.repeat(64);
