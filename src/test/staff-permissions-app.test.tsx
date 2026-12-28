@@ -57,6 +57,8 @@ vi.mock('../features/sessions/management',()=>({clearSessionSchedule:vi.fn(),del
 vi.mock('../features/examination/service',()=>({listExaminations:remote.listExaminations}));
 vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:remote.downloadCheckinReport,downloadUltrasoundReport:remote.downloadUltrasoundReport}));
 
+vi.mock('../lib/time',async original=>({...await original<typeof import('../lib/time')>(),taiwanToday:()=>'2026-10-07'}));
+
 import App from '../App';
 
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
@@ -269,6 +271,7 @@ describe('App 帳號頁面權限、資料載入與同步',()=>{
   });
 
   it('背景權限確認不切換目前租約場次，也不覆寫另一分頁的偏好',async()=>{
+    localStorage.setItem('itri-current-session','session-a');
     remote.listSessions.mockResolvedValue([session(),session({id:'session-b',companyName:'另一場次',roomCount:2})]);
     const container=await mount();await click(container,'超音波診間');
     localStorage.setItem('itri-current-session','session-b');
@@ -301,6 +304,7 @@ describe('App 帳號頁面權限、資料載入與同步',()=>{
   });
 
   it('切換工作場次直接變更lease scope，不沿用另一場次診間',async()=>{
+    localStorage.setItem('itri-current-session','session-a');
     remote.listSessions.mockResolvedValue([session(),session({id:'session-b',roomCount:2})]);
     const container=await mount();await click(container,'超音波診間');
     const chooser=container.querySelector<HTMLSelectElement>('select[aria-label="工作場次"]')!;
