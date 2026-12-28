@@ -3,12 +3,14 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {RosterManager} from '../features/roster/RosterManager';
 import * as database from '../features/roster/db';
-import {exportPreparedRoster,readDailyFile} from '../features/roster/excel';
+import {exportPreparedRoster,readDailyFile,readMasterFile} from '../features/roster/excel';
+import {downloadImportTemplate} from '../features/import-help/templates';
 import {uploadPreparedSchedule} from '../features/schedule/service';
 import type {DailySchedulePerson,MasterPerson,PreparedPerson} from '../features/roster/types';
 import type {ImportResult,Session} from '../types';
 
-vi.mock('../features/roster/excel',async importOriginal=>({...await importOriginal<typeof import('../features/roster/excel')>(),readDailyFile:vi.fn(),exportPreparedRoster:vi.fn()}));
+vi.mock('../features/roster/excel',async importOriginal=>({...await importOriginal<typeof import('../features/roster/excel')>(),readMasterFile:vi.fn(),readDailyFile:vi.fn(),exportPreparedRoster:vi.fn()}));
+vi.mock('../features/import-help/templates',async importOriginal=>({...await importOriginal<typeof import('../features/import-help/templates')>(),downloadImportTemplate:vi.fn()}));
 vi.mock('../features/schedule/service',()=>({uploadPreparedSchedule:vi.fn()}));
 
 const session:Session={id:'roster-actions-session',companyName:'ITRI',sessionDate:'2026-10-08',status:'active',workflowMode:'standard'};
@@ -58,11 +60,68 @@ describe('標準模式每日排程卡片操作',()=>{
     await database.rosterDb.preparedUploads.clear();
     await database.replaceCompanyMaster(session.companyName,[person]);
     dailyReader.mockReset();download.mockReset();upload.mockReset();
+    vi.mocked(downloadImportTemplate).mockReset().mockResolvedValue(undefined);
+    vi.mocked(readMasterFile).mockReset();
     notices=vi.fn();onUploaded=vi.fn().mockResolvedValue(undefined);
     vi.spyOn(window,'confirm').mockReturnValue(true);
     container=document.createElement('div');document.body.append(container);root=createRoot(container);
   });
   afterEach(async()=>{await act(async()=>{root.unmount();});container.remove();vi.restoreAllMocks();actEnvironment.IS_REACT_ACT_ENVIRONMENT=false;});
+
+  it('標準模式在兩個選檔區提示表頭，仍可開啟原本的匯入規則說明',async()=>{
+    await render();
+    const [masterTemplate,dailyTemplate]=buttons('下載空白 Excel 範本');
+    expect(masterTemplate.closest('section')?.textContent).toContain('工號、姓名、身分證、性別、活動項目(原始)、項目');
+    expect(dailyTemplate.closest('section')).toBe(dailyCard());
+    expect(dailyCard()?.textContent).toContain('人員工號、人員姓名、排程日期、排程時段、活動項目');
+    expect(dailyCard()?.textContent).toContain('07:30~08:00');
+    for(const template of [masterTemplate,dailyTemplate]){
+      expect(template.parentElement?.textContent).toContain('選填欄位 院內分機');
+      expect(template.parentElement?.nextElementSibling?.querySelector('input[type="file"]')).not.toBeNull();
+      expect(template.type).toBe('button');
+    }
+    await click(button('匯入規則說明'));
+    expect(container.textContent).toContain('名單匯入與自動整理說明');
+    expect(downloadImportTemplate).not.toHaveBeenCalled();
+  });
+
+  it('已鎖定及尚無大名單時可下載兩種範本，選檔狀態與本機資料照舊',async()=>{
+    await render([prepared]);
+    const masterTemplate=buttons('下載空白 Excel 範本')[0];
+    const masterInput=masterTemplate.closest('section')!.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(masterInput.disabled).toBe(true);
+    await click(masterTemplate);
+    expect(downloadImportTemplate).toHaveBeenCalledExactlyOnceWith('master');
+    expect(await database.getCompanyMasterLockState(session.companyName)).toBe(true);
+    expect(await database.getPreparedSchedule(session.id)).toEqual([prepared]);
+    expect(masterInput.disabled).toBe(true);
+    expect(await database.getCompanyMaster(session.companyName)).toEqual([expect.objectContaining({employeeNo: person.employeeNo})]);
+
+    await act(async()=>{root.render(<RosterManager current={{...session,id:'empty',companyName:'測試空公司'}} participants={[]} onUploaded={onUploaded} setNotice={notices}/>);});
+    const dailyInput=dailyCard()!.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await until(()=>dailyInput.disabled);
+    await click(buttons('下載空白 Excel 範本')[1]);
+    expect(downloadImportTemplate).toHaveBeenLastCalledWith('daily');
+    expect(dailyInput.disabled).toBe(true);
+    expect(await database.getPreparedSchedule('empty')).toEqual([]);
+    for(const operation of [readMasterFile,dailyReader,download,upload,notices,onUploaded])expect(operation).not.toHaveBeenCalled();
+  });
+
+  it('簡易模式使用同一份大名單格式和範本，下載失敗由既有提示回報',async()=>{
+    await render([], {...session,workflowMode:'simple'});
+    const templates=buttons('下載空白 Excel 範本');
+    expect(templates).toHaveLength(1);
+    expect(templates[0].parentElement?.textContent).toContain('工號、姓名、身分證、性別、活動項目(原始)、項目');
+    expect(templates[0].parentElement?.textContent).toContain('選填欄位 院內分機');
+    expect(dailyCard()).toBeUndefined();
+    expect(buttons('匯出整理後 Excel')).toHaveLength(0);
+    vi.mocked(downloadImportTemplate).mockRejectedValueOnce(new Error('無法寫入'));
+    await click(templates[0]);
+    expect(downloadImportTemplate).toHaveBeenCalledExactlyOnceWith('master');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('無法下載空白 Excel 範本，請稍後重試。');
+    expect(readMasterFile).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  });
 
   it('僅有一組匯出與上傳操作，放在每日匯入卡片底部並保留響應式排列及個資提示',async()=>{
     await render();

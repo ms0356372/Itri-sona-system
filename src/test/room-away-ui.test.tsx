@@ -2,6 +2,9 @@ import {act,useReducer} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {UltrasoundRoom} from '../features/room/UltrasoundRoom';
+import {downloadImportTemplate} from '../features/import-help/templates';
+import {parseHistoryFile} from '../features/history/import';
+import {importHistory} from '../features/history/db';
 import type {Examination,HistoricalRecord,Participant,RoomState,Session} from '../types';
 import type {RoomClaimState} from '../features/room/useRoomClaims';
 
@@ -21,6 +24,8 @@ vi.mock('../features/room/useRoomStates',()=>({useRoomStates:()=>({rooms:remote.
 vi.mock('../features/room/service',async importOriginal=>({...await importOriginal<typeof import('../features/room/service')>(),setRoomAway:remote.setAway}));
 vi.mock('../features/examination/service',()=>({getRoomExamination:remote.roomExamination,listExaminations:remote.examinations,getExamination:remote.examination,restoreDraft:remote.restoreDraft,saveExaminationDraft:remote.saveDraft,startExamination:remote.start,completeExamination:remote.complete,cloudNow:remote.clock}));
 vi.mock('../features/history/db',()=>({findHistoryByNationalId:remote.historyById,findHistoryByEmployeeNo:remote.historyByEmployee,historyStats:remote.stats,clearHistory:vi.fn(),importHistory:vi.fn()}));
+vi.mock('../features/history/import',()=>({parseHistoryFile:vi.fn()}));
+vi.mock('../features/import-help/templates',async importOriginal=>({...await importOriginal<typeof import('../features/import-help/templates')>(),downloadImportTemplate:vi.fn()}));
 vi.mock('../features/room/useRoomClaims',()=>({useRoomClaims:function useRoomClaims(sessionId:string|null,roomCount=4,preferred='診間 1'){
   const[,redraw]=useReducer(value=>value+1,0);
   remote.claimInputs(sessionId,roomCount,preferred);
@@ -143,6 +148,34 @@ describe('超音波診間暫時離開',()=>{
     container.remove();
     vi.restoreAllMocks();vi.unstubAllGlobals();
     actEnvironment.IS_REACT_ACT_ENVIRONMENT=false;
+  });
+
+  it('歷年資料管理在多選 Excel 前提示格式，下載只產生空白範本',async()=>{
+    vi.mocked(downloadImportTemplate).mockReset().mockResolvedValue(undefined);
+    await render();
+    await click(button('歷年資料'));
+    const template=button('下載空白 Excel 範本');
+    const input=container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(input.multiple).toBe(true);
+    expect(input.accept).toBe('.xlsx,.xls');
+    expect(template.compareDocumentPosition(input)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const help=template.parentElement!;
+    expect(help.textContent).toContain('姓名、工號、身分證號碼、開單日');
+    expect(help.textContent).toContain('工號及身分證號碼欄位皆須存在，每筆至少填寫其中一個');
+    expect(help.textContent).toContain('檔案至少需有一個可辨識的超音波結果欄位');
+    const details=help.querySelector('details')!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain('婦產科超音波評語');
+    expect(details.textContent).toContain('HBsAg、Anti-HBs、Anti-HCV為腹部資料的選填補充欄位，不能單獨作為超音波結果');
+    const statsReads=remote.stats.mock.calls.length;
+    await click(template);
+    expect(downloadImportTemplate).toHaveBeenCalledExactlyOnceWith('history');
+    expect(parseHistoryFile).not.toHaveBeenCalled();
+    expect(importHistory).not.toHaveBeenCalled();
+    expect(remote.stats).toHaveBeenCalledTimes(statsReads);
+    expect(changed).not.toHaveBeenCalled();
+    expect(input.disabled).toBe(false);
+    expect(container.textContent).toContain('身分證與歷年結果不會上傳 Supabase');
   });
 
   it('localStorage只提供偏好，取得雲端確認前不還原病人或允許診間操作',async()=>{
