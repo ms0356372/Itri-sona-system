@@ -11,6 +11,7 @@ import {defaultWorkSession,groupSessionsByDate,sessionDateGroups,sessionDateLabe
 import {DEFAULT_ROOM_COUNT,getRoomCount,isValidRoomCount} from './features/room/status';
 import {listParticipants} from './features/schedule/service';
 import {RosterManager} from './features/roster/RosterManager';
+import {RegistrationPreparationStatus} from './features/roster/RegistrationPreparationStatus';
 import {WorkflowCheckin} from './features/workflow/WorkflowCheckin';
 import {WorkflowModeField} from './features/workflow/WorkflowModeField';
 import {getWorkflowMode,isSimpleSession,workflowModeLabels} from './features/workflow/mode';
@@ -274,7 +275,7 @@ function Registration({authId,sessions,current,participants,participantsReady,ca
         finally{setManage(null);}
       }}/>}
   </section>;
-  return <section className="registration-workspace"><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-2xl font-black">健檢報到站</h2><p className="mt-1 text-base font-bold text-teal-900">{current?`${current.companyName} ｜ ${current.sessionDate.replaceAll('-','/')} ｜ ${simple?'簡易模式｜已報到':'今日排程'} ${simple?participants.filter(person=>person.checkedInAt).length:participants.length} 人`:'請選擇工作場次'}</p></div><div className="flex gap-2"><button className="secondary" onClick={()=>setView('sessions')}><Settings size={18}/>場次管理</button><button className="secondary" onClick={()=>setView('roster')}><ClipboardList size={18}/>名單管理</button></div></div>{current&&<RoomStatusOverview sessionId={current.id} roomCount={current.roomCount}/>}<WorkflowCheckin key={current?.id??'no-session'} current={current} participants={participants} onSuccess={onCheckedIn} setNotice={setNotice}/></section>
+  return <section className="registration-workspace"><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-2xl font-black">健檢報到站</h2><p className="mt-1 text-base font-bold text-teal-900">{current?`${current.companyName} ｜ ${current.sessionDate.replaceAll('-','/')} ｜ ${simple?'簡易模式｜已報到':'今日排程'} ${simple?participants.filter(person=>person.checkedInAt).length:participants.length} 人`:'請選擇工作場次'}</p></div><div className="flex gap-2"><button className="secondary" onClick={()=>setView('sessions')}><Settings size={18}/>場次管理</button><button className="secondary" onClick={()=>setView('roster')}><ClipboardList size={18}/>名單管理</button></div></div>{current&&<><RegistrationPreparationStatus key={authId} session={current}/><RoomStatusOverview sessionId={current.id} roomCount={current.roomCount}/></>}<WorkflowCheckin key={current?.id??'no-session'} current={current} participants={participants} onSuccess={onCheckedIn} setNotice={setNotice}/></section>
 }
 function SessionExportPanel({session,participants,participantsReady,setNotice}:{session:Session;participants:Participant[];participantsReady:boolean;setNotice:(message:string)=>void}){
   const[exporting,setExporting]=useState<'checkin'|'ultrasound'|null>(null);const report=buildCheckinReport(participants);const exportActive=useRef(true);const simple=isSimpleSession(session);
