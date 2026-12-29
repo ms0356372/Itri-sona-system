@@ -38,6 +38,7 @@ export default function App(){
   const[sessions,setSessions]=useState<Session[]>([]);
   const[current,setCurrent]=useState<Session|null>(null);
   const[participants,setParticipants]=useState<Participant[]>([]);
+  const[participantSummarySource,setParticipantSummarySource]=useState<{sessionId:string;version:number}|null>(null);
   const[notice,setNotice]=useState('');
   const[busy,setBusy]=useState(false);
   const[page,setPage]=useState<WorkPage>('registration');
@@ -129,6 +130,7 @@ export default function App(){
     return()=>{unsubscribe();scope.controller.dispose();if(sessionRefresh.current===scope)sessionRefresh.current=null;};
   },[access.ready,userId,accessVersion,readSessions]);
   useEffect(()=>{
+    setParticipantSummarySource(null);
     if(!access.ready||!currentId){setParticipants([]);return;}
     const version=accessVersion;
     // PK-only DELETE events can precede the first list response. Tombstones
@@ -141,9 +143,13 @@ export default function App(){
         const values=await listParticipants(currentId);
         if(workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current){
           setParticipants(values.filter(person=>!deletedIds.has(person.id)));
+          setParticipantSummarySource({sessionId:currentId,version});
         }
       }catch(error){
-        if(version===workAccess.current.version&&workAccess.current.ready&&currentId===activeSessionId.current)throw error;
+        if(version===workAccess.current.version&&workAccess.current.ready&&currentId===activeSessionId.current){
+          if(request===participantRequest.current)setParticipantSummarySource(null);
+          throw error;
+        }
       }
     })};
     participantRefresh.current=scope;
@@ -184,11 +190,13 @@ export default function App(){
     const next=sessions.find(x=>x.id===id)??null;
     if(!next)leaseContext.current=null;
     activeSessionId.current=next?.id??null;participantRequest.current++;
-    setParticipants([]);setCurrent(next);
+    setParticipants([]);setParticipantSummarySource(null);setCurrent(next);
   };
   const canManageRegistration=()=>workAccess.current.ready&&workAccess.current.userId===userId&&canUsePage(workAccess.current.permissions,'registration');
+  const canManageSession=(id:string)=>canManageRegistration()&&activeSessionId.current===id&&sessions.some(session=>session.id===id);
   const registrationNotice=(message:string)=>{if(canManageRegistration())setNotice(message);};
   const currentParticipants=participants.filter(person=>person.sessionId===current?.id);
+  const participantsReady=participantSummarySource?.sessionId===currentId&&participantSummarySource.version===accessVersion;
   const workSessionGroups=effectivePage==='registration'?null:groupSessionsByDate(sessions,taiwanToday());
   const labels:Record<WorkPage,string>={registration:'健檢報到站',console:'超音波控制台',room:'超音波診間'};
   return <Shell room={effectivePage==='room'} navigation={<nav className="system-navigation" aria-label="工作站導覽">
@@ -203,14 +211,14 @@ export default function App(){
         </optgroup>)}
       </select>
     </label>}
-    {effectivePage==='registration'?<Registration authId={auth.user.id} sessions={sessions} current={current} participants={currentParticipants} onSelect={selectSession} onCreated={async session=>{
+    {effectivePage==='registration'?<Registration authId={auth.user.id} sessions={sessions} current={current} participants={currentParticipants} participantsReady={participantsReady} canManageSession={canManageSession} onSelect={selectSession} onCreated={async session=>{
       if(!canManageRegistration())return;
       await reloadSessions();
       if(!canManageRegistration())return;
       setCurrent(session);setNotice('場次建立成功。');
-    }} onImported={async message=>{if(!canManageRegistration())return;await reloadParticipants();registrationNotice(message);}} onCheckedIn={async()=>{if(canManageRegistration())await reloadParticipants();}} onManaged={async(deleted,message,participantsChanged=true)=>{
+    }} onImported={async message=>{if(!canManageRegistration())return;await reloadParticipants();registrationNotice(message);}} onCheckedIn={async()=>{if(canManageRegistration())await reloadParticipants();}} onManaged={async(message,refreshTarget)=>{
       if(!canManageRegistration())return;await reloadSessions();if(!canManageRegistration())return;
-      if(participantsChanged&&!deleted&&current)await reloadParticipants(current);
+      if(refreshTarget)await reloadParticipants(refreshTarget);
       registrationNotice(message);
     }} setNotice={registrationNotice}/>:effectivePage==='console'?<UltrasoundConsole canRoom={access.permissions?.canRoom===true} current={current} participants={currentParticipants} onChanged={()=>reloadParticipants(current)} onError={message=>setNotice('操作失敗：'+friendlyError(message))}/>:<UltrasoundRoom current={current} participants={currentParticipants} claimState={roomClaims} onChanged={()=>reloadParticipants(current)}/>}
   </Shell>;
@@ -220,8 +228,8 @@ function Shell({children,header,navigation,room=false}:{children:React.ReactNode
 function Notice({text,clear}:{text:string;clear:()=>void}){return <div role="status" className="mb-4 flex justify-between rounded-xl border border-teal-200 bg-teal-50 p-4 text-teal-900"><span>{text}</span><button aria-label="關閉訊息" className="font-bold" onClick={clear}>×</button></div>}
 function Login({onLogin,busy}:{onLogin:(email:string,password:string)=>Promise<void>;busy:boolean}){const[email,setEmail]=useState('');const[password,setPassword]=useState('');const[error,setError]=useState('');return <div className="mx-auto mt-10 max-w-md rounded-2xl bg-white p-6 shadow-sm"><Title title="工作人員登入" subtitle="請使用受管理的 Supabase Auth 工作人員帳號。"/><form onSubmit={async e=>{e.preventDefault();setError('');try{await onLogin(email,password);}catch(reason){setError(friendlyError(reason));}}} className="space-y-4"><label className="block"><span className="label">Email</span><input className="input" type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></label><label className="block"><span className="label">Password</span><input className="input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>{error&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}<button disabled={busy||!isSupabaseConfigured} className="primary w-full disabled:opacity-40">{busy?'登入中…':'登入'}</button></form></div>}
 
-function Registration({authId,sessions,current,participants,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;sessions:Session[];current:Session|null;participants:Participant[];onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(deleted:boolean,message:string,participantsChanged?:boolean)=>Promise<void>;setNotice:(s:string)=>void}){
-  const[view,setView]=useState<'work'|'sessions'|'roster'>('work');const[date,setDate]=useState(taiwanToday);const[company,setCompany]=useState('');const[roomCount,setRoomCount]=useState(DEFAULT_ROOM_COUNT);const[workflowMode,setWorkflowMode]=useState<WorkflowMode>('standard');const[busy,setBusy]=useState(false);const[manage,setManage]=useState(false);const simple=isSimpleSession(current);
+function Registration({authId,sessions,current,participants,participantsReady,canManageSession,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;sessions:Session[];current:Session|null;participants:Participant[];participantsReady:boolean;canManageSession:(id:string)=>boolean;onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(message:string,refreshTarget?:Session)=>Promise<void>;setNotice:(s:string)=>void}){
+  const[view,setView]=useState<'work'|'sessions'|'roster'>('work');const[date,setDate]=useState(taiwanToday);const[company,setCompany]=useState('');const[roomCount,setRoomCount]=useState(DEFAULT_ROOM_COUNT);const[workflowMode,setWorkflowMode]=useState<WorkflowMode>('standard');const[busy,setBusy]=useState(false);const[manage,setManage]=useState<Session|null>(null);const simple=isSimpleSession(current);
   const dateInput=useRef<HTMLInputElement>(null);
   const copySessionSettings=()=>{
     if(!current||busy)return;
@@ -247,18 +255,31 @@ function Registration({authId,sessions,current,participants,onSelect,onCreated,o
             <button type="button" className="secondary min-h-10 px-3 text-sm disabled:opacity-40" disabled={busy} onClick={copySessionSettings}>複製場次</button>
             <p className="text-sm text-slate-600">僅帶入基本設定，不包含受檢者資料。</p>
           </div>
-          <SessionRoomCountEditor key={current.id} session={current} onSaved={async updated=>{await onManaged(false,`超音波診間數量已更新為 ${getRoomCount(updated.roomCount)} 間。`,false);}}/>
-          <SessionExportPanel session={current} participants={participants} setNotice={setNotice}/>
-          <button className="secondary w-full border-amber-400 text-amber-900" onClick={()=>setManage(true)}><Settings size={18}/>{simple?'清除資料或刪除場次':'清除排程或刪除場次'}</button>
+          <SessionRoomCountEditor key={current.id} session={current} onSaved={async updated=>{await onManaged(`超音波診間數量已更新為 ${getRoomCount(updated.roomCount)} 間。`);}}/>
+          <SessionExportPanel session={current} participants={participants} participantsReady={participantsReady} setNotice={setNotice}/>
+          <section className="space-y-2">
+            <h4 className="font-black">場次資料管理</h4>
+            <button className="secondary w-full border-amber-400 text-amber-900" onClick={()=>setManage(open=>open??current)}><Settings size={18}/>{simple?'清除資料或刪除場次':'清除排程或刪除場次'}</button>
+          </section>
         </div>}
       </div>
     </div>
-    {manage&&current&&<SessionManager session={current} participants={participants} onClose={()=>setManage(false)} onDone={async(deleted,message)=>{await onManaged(deleted,message);setManage(false);}}/>}
+    {manage&&<SessionManager key={manage.id} session={current?.id===manage.id?current:manage}
+      participants={current?.id===manage.id&&participantsReady?participants:null} canStart={()=>canManageSession(manage.id)}
+      onClose={()=>setManage(null)}
+      onLocalFailure={()=>setNotice(`${manage.companyName}（${manage.sessionDate}）雲端操作已完成，此瀏覽器的本機排程資料尚未清除。`)}
+      onDone={async(deleted,message)=>{
+        try{await onManaged(message,deleted?undefined:manage);}
+        catch(error){setNotice(`${message}畫面同步失敗，請重新整理。${friendlyError(error)}`);}
+        finally{setManage(null);}
+      }}/>}
   </section>;
   return <section className="registration-workspace"><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-2xl font-black">健檢報到站</h2><p className="mt-1 text-base font-bold text-teal-900">{current?`${current.companyName} ｜ ${current.sessionDate.replaceAll('-','/')} ｜ ${simple?'簡易模式｜已報到':'今日排程'} ${simple?participants.filter(person=>person.checkedInAt).length:participants.length} 人`:'請選擇工作場次'}</p></div><div className="flex gap-2"><button className="secondary" onClick={()=>setView('sessions')}><Settings size={18}/>場次管理</button><button className="secondary" onClick={()=>setView('roster')}><ClipboardList size={18}/>名單管理</button></div></div>{current&&<RoomStatusOverview sessionId={current.id} roomCount={current.roomCount}/>}<WorkflowCheckin key={current?.id??'no-session'} current={current} participants={participants} onSuccess={onCheckedIn} setNotice={setNotice}/></section>
 }
-function SessionExportPanel({session,participants,setNotice}:{session:Session;participants:Participant[];setNotice:(message:string)=>void}){
+function SessionExportPanel({session,participants,participantsReady,setNotice}:{session:Session;participants:Participant[];participantsReady:boolean;setNotice:(message:string)=>void}){
   const[exporting,setExporting]=useState<'checkin'|'ultrasound'|null>(null);const report=buildCheckinReport(participants);const exportActive=useRef(true);const simple=isSimpleSession(session);
+  const summary=participantsReady?cleanupSummary(participants):null;
+  const count=(value:number)=>participantCount(participantsReady?value:undefined);
   useEffect(()=>{exportActive.current=true;return()=>{exportActive.current=false;};},[]);
   const run=async(kind:'checkin'|'ultrasound')=>{
     setExporting(kind);
@@ -282,17 +303,171 @@ function SessionExportPanel({session,participants,setNotice}:{session:Session;pa
     }catch(error){if(exportActive.current)setNotice(`匯出失敗：${friendlyError(error)}`);}
     finally{if(exportActive.current)setExporting(null);}
   };
-  return <div className="space-y-4"><dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-3"><Stat label="公司名稱" value={session.companyName}/><Stat label="健檢日期" value={session.sessionDate}/><Stat label="場次模式" value={workflowModeLabels[getWorkflowMode(session)]}/>{!simple&&<Stat label="今日排程" value={`${participants.length} 人`}/>}<Stat label="已報到" value={`${report.checkedIn.length} 人`}/>{!simple&&<Stat label="未報到" value={`${report.notCheckedIn.length} 人`}/>}<Stat label="已完成超音波" value={`${participants.filter(person=>person.status==='已完成').length} 人`}/><Stat label="超音波診間" value={`${getRoomCount(session.roomCount)}間`}/><Stat label="場次狀態" value={session.status}/></dl><div className="rounded-xl border border-teal-100 p-4"><h4 className="mb-3 font-black"><FileSpreadsheet className="mr-2 inline text-teal-700" size={20}/>資料匯出</h4><div className="grid gap-2"><button className="primary w-full disabled:opacity-50" disabled={exporting!==null} onClick={()=>void run('checkin')}><FileSpreadsheet size={18}/>{exporting==='checkin'?'正在整理 Excel……':'匯出今日報到狀況'}</button><button className="secondary w-full disabled:opacity-50" disabled={exporting!==null} onClick={()=>void run('ultrasound')}><FileSpreadsheet size={18}/>{exporting==='ultrasound'?'正在整理 Excel……':'匯出今日超音波狀況'}</button></div></div></div>;
+  return <div className="space-y-4">
+    <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-3">
+      <Stat label="公司名稱" value={session.companyName}/>
+      <Stat label="健檢日期" value={session.sessionDate}/>
+      <Stat label="場次模式" value={workflowModeLabels[getWorkflowMode(session)]}/>
+      {!simple&&<Stat label="今日排程" value={count(participants.length)}/>}
+      <Stat label="已報到" value={count(report.checkedIn.length)}/>
+      {!simple&&<Stat label="未報到" value={count(report.notCheckedIn.length)}/>}
+      <Stat label="已完成超音波" value={participantCount(summary?.completed)}/>
+      <Stat label="已報到未完成" value={participantCount(summary?.checkedInIncomplete)}/>
+      <Stat label="檢查中" value={participantCount(summary?.inProgress)}/>
+      <Stat label="超音波診間" value={`${getRoomCount(session.roomCount)}間`}/>
+      <Stat label="場次狀態" value={session.status}/>
+    </dl>
+    <div className="rounded-xl border border-teal-100 p-4">
+      <h4 className="mb-3 font-black"><FileSpreadsheet className="mr-2 inline text-teal-700" size={20}/>資料匯出</h4>
+      <div className="grid gap-2">
+        <button className="primary w-full disabled:opacity-50" disabled={exporting!==null} onClick={()=>void run('checkin')}><FileSpreadsheet size={18}/>{exporting==='checkin'?'正在整理 Excel……':'匯出今日報到狀況'}</button>
+        <button className="secondary w-full disabled:opacity-50" disabled={exporting!==null} onClick={()=>void run('ultrasound')}><FileSpreadsheet size={18}/>{exporting==='ultrasound'?'正在整理 Excel……':'匯出今日超音波狀況'}</button>
+      </div>
+    </div>
+  </div>;
 }
 function ManagementHeader({title,onBack}:{title:string;onBack:()=>void}){return <header className="mb-5 flex items-center gap-4 border-b border-slate-200 pb-4"><button className="secondary" onClick={onBack}><ArrowLeft size={19}/>返回報到站</button><div><h2 className="text-2xl font-black">{title}</h2><p className="text-sm text-slate-500">管理作業完成後，可返回現場工作畫面。</p></div></header>}
-function SessionManager({session,participants,onClose,onDone}:{session:Session;participants:Participant[];onClose:()=>void;onDone:(deleted:boolean,message:string)=>Promise<void>}){
-  const[action,setAction]=useState<'clear'|'delete'|null>(null);const[phrase,setPhrase]=useState('');const[busy,setBusy]=useState(false);const[error,setError]=useState('');const summary=cleanupSummary(participants);const simple=isSimpleSession(session);const clearPhrase=simple?'清除報到資料':'清除排程';const risky=summary.checkedIn>0||summary.completed>0;
-  const execute=async()=>{if(!action||phrase!==(action==='delete'?'刪除場次':clearPhrase))return;setBusy(true);setError('');try{if(action==='delete')await deleteSession(session.id);else await clearSessionSchedule(session.id);try{await clearPreparedSchedule(session.id);}catch(e){setError(`雲端已完成，但本機排程清除失敗，請重試：${friendlyError(e)}`);return;}if(action==='delete')localStorage.removeItem('itri-current-session');onClose();await onDone(action==='delete',action==='delete'?'場次及其雲端作業資料已刪除；公司大名單未受影響。':simple?'本場次報到與相關作業資料已清除；場次與公司大名單仍保留。':'今日排程與相關作業資料已清除；場次與公司大名單仍保留。');}catch(e){setError(`雲端操作失敗，未變更本機資料：${friendlyError(e)}`);}finally{setBusy(false);}};
-  return <div className="fixed inset-0 z-50 grid bg-slate-950/60 p-3" role="dialog" aria-modal="true" aria-label="管理場次"><div className="m-auto max-h-full w-full max-w-2xl overflow-auto rounded-2xl bg-white shadow-2xl"><header className="flex items-center justify-between border-b p-5"><h2 className="text-xl font-black">管理場次</h2><button disabled={busy} className="secondary min-h-10 px-3" onClick={onClose} aria-label="關閉"><X/></button></header><div className="space-y-5 p-5"><dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-3"><Stat label="公司名稱" value={session.companyName}/><Stat label="健檢日期" value={session.sessionDate}/><Stat label="場次模式" value={workflowModeLabels[getWorkflowMode(session)]}/>{!simple&&<Stat label="今日排程" value={`${summary.total} 人`}/>}<Stat label="已報到" value={`${summary.checkedIn} 人`}/>{!simple&&<Stat label="未報到" value={`${summary.total-summary.checkedIn} 人`}/>}<Stat label="已完成檢查" value={`${summary.completed} 人`}/><Stat label="超音波診間" value={`${getRoomCount(session.roomCount)}間`}/><Stat label="場次狀態" value={session.status}/></dl>
-    {!action&&<PublicBoardSettings key={session.id} session={session} disabled={busy}/>}
-    {!action?<div className="grid gap-3 sm:grid-cols-2"><button className="secondary border-amber-400 text-amber-900" onClick={()=>setAction('clear')}>{simple?'清除本場次報到資料':'清除今日排程'}</button><button className="danger" onClick={()=>setAction('delete')}>刪除整個場次</button></div>:<div className={`rounded-xl border-2 p-5 ${risky?'border-red-500 bg-red-50':'border-amber-400 bg-amber-50'}`}><div className="flex gap-3"><AlertTriangle className="shrink-0 text-red-700"/><div><h3 className="text-lg font-black">{action==='delete'?'確定要刪除這個健檢場次？':simple?'確定要清除本場次報到資料？':'確定要清除今日排程？'}</h3><p className="mt-2 leading-7">公司：{session.companyName}<br/>日期：{session.sessionDate}<br/><br/>{!simple&&<>今日排程：{summary.total} 人<br/></>}已報到：{summary.checkedIn} 人<br/>已完成：{summary.completed} 人</p><p className="mt-3 font-bold">{simple?'此操作將刪除本場次受檢者、報到號碼、診間租約與相關檢查紀錄，並重設取號。':'此操作將刪除本場次的今日排程、報到編號、報到狀態及相關檢查紀錄。'}公司大名單不會被刪除，其他日期不受影響。</p><p className="mt-2 text-red-800">此操作無法從目前系統直接復原。</p></div></div><label className="mt-4 block"><span className="label">請輸入「{action==='delete'?'刪除場次':clearPhrase}」以確認</span><input autoFocus className="input" value={phrase} onChange={e=>setPhrase(e.target.value)} disabled={busy}/></label>{error&&<p role="alert" className="mt-3 rounded-lg bg-red-100 p-3 text-red-900">{error}</p>}<div className="mt-5 flex justify-end gap-3"><button disabled={busy} className="secondary" onClick={()=>{setAction(null);setPhrase('');setError('');}}>取消</button><button disabled={busy||phrase!==(action==='delete'?'刪除場次':clearPhrase)} className="danger disabled:opacity-40" onClick={()=>void execute()}>{busy?'處理中…':action==='delete'?'確認刪除':'確認清除'}</button></div></div>}
-  </div></div></div>;
+function SessionManager({session,participants,canStart,onClose,onLocalFailure,onDone}:{
+  session:Session;participants:Participant[]|null;canStart:()=>boolean;
+  onClose:()=>void;onLocalFailure:()=>void;onDone:(deleted:boolean,message:string)=>Promise<void>;
+}){
+  const[action,setAction]=useState<'clear'|'delete'|null>(null);
+  const[phrase,setPhrase]=useState('');
+  const[busy,setBusy]=useState(false);
+  const[cloudDone,setCloudDone]=useState(false);
+  const[error,setError]=useState('');
+  const[targetInvalidated,setTargetInvalidated]=useState(false);
+  const executing=useRef(false);
+  const summary=participants===null?null:cleanupSummary(participants);
+  const simple=isSimpleSession(session);
+  const deleting=action==='delete';
+  const confirmation=deleting?'刪除場次':simple?'清除報到資料':'清除排程';
+  const clearLabel=simple?'清除本場次報到資料':'清除今日排程';
+  const clearScope=simple
+    ?'清除本場次受檢者、報到號碼、診間租約及相關檢查紀錄，並重設取號。場次設定仍保留，可繼續使用。'
+    :'清除本場次受檢者、今日排程、報到及相關檢查紀錄。場次設定仍保留，可繼續使用。';
+  const deleteScope='刪除本場次及相關雲端作業資料，包括受檢者、報到與檢查紀錄。';
+  const validTarget=canStart();
+  const targetChanged=(!validTarget||targetInvalidated)&&!busy&&!cloudDone;
+  const risky=Boolean(summary&&(summary.checkedIn>0||summary.completed>0));
+  useEffect(()=>{
+    if(!validTarget&&!busy&&!cloudDone)setTargetInvalidated(true);
+  },[validTarget,busy,cloudDone]);
+
+  const execute=async()=>{
+    if(executing.current||!action||(!cloudDone&&(targetInvalidated||!canStart()||phrase!==confirmation)))return;
+    executing.current=true;
+    setBusy(true);
+    setError('');
+    try{
+      if(!cloudDone){
+        try{
+          if(deleting)await deleteSession(session.id);
+          else await clearSessionSchedule(session.id);
+        }catch(reason){
+          setError(`雲端操作失敗，未變更本機資料：${friendlyError(reason)}`);
+          return;
+        }
+        setCloudDone(true);
+      }
+      try{
+        await clearPreparedSchedule(session.id);
+      }catch(reason){
+        setError(`雲端已完成，但目前裝置的本機排程資料清除失敗，請重試本機清除。${friendlyError(reason)}`);
+        onLocalFailure();
+        return;
+      }
+      if(deleting&&localStorage.getItem('itri-current-session')===session.id)localStorage.removeItem('itri-current-session');
+      const message=deleting?'場次及其雲端作業資料已刪除；公司大名單未受影響。'
+        :simple?'本場次報到與相關作業資料已清除；場次與公司大名單仍保留。'
+        :'今日排程與相關作業資料已清除；場次與公司大名單仍保留。';
+      await onDone(deleting,message);
+    }finally{
+      executing.current=false;
+      setBusy(false);
+    }
+  };
+  const close=()=>{if(!executing.current)onClose();};
+  const cancel=()=>{
+    if(executing.current)return;
+    setAction(null);
+    setPhrase('');
+    setError('');
+  };
+  return <div className="fixed inset-0 z-50 grid grid-cols-1 bg-slate-950/60 p-3" role="dialog" aria-modal="true" aria-label="管理場次">
+    <div className="m-auto max-h-full w-full min-w-0 max-w-2xl overflow-auto break-words rounded-2xl bg-white shadow-2xl">
+      <header className="flex items-center justify-between gap-2 border-b p-5">
+        <h2 className="text-xl font-black">場次資料管理</h2>
+        <button type="button" disabled={busy} className="secondary min-h-10 px-3" onClick={close} aria-label="關閉"><X/></button>
+      </header>
+      <div className="space-y-5 p-4 sm:p-5">
+        <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-3">
+          <Stat label="公司名稱" value={session.companyName}/>
+          <Stat label="健檢日期" value={session.sessionDate}/>
+          {!cloudDone&&<>
+            <Stat label="場次模式" value={workflowModeLabels[getWorkflowMode(session)]}/>
+            {!simple&&<Stat label="今日排程" value={participantCount(summary?.total)}/>}
+            <Stat label="已報到" value={participantCount(summary?.checkedIn)}/>
+            {!simple&&<Stat label="未報到" value={participantCount(summary&&summary.total-summary.checkedIn)}/>}
+            <Stat label="已完成檢查" value={participantCount(summary?.completed)}/>
+            <Stat label="已報到未完成" value={participantCount(summary?.checkedInIncomplete)}/>
+            <Stat label="檢查中" value={participantCount(summary?.inProgress)}/>
+            <Stat label="超音波診間" value={`${getRoomCount(session.roomCount)}間`}/>
+            <Stat label="場次狀態" value={session.status}/>
+          </>}
+        </dl>
+        {targetChanged?<p role="alert" className="rounded-xl bg-amber-50 p-3 text-amber-900">原操作場次已變更或無法存取。請關閉視窗，再開啟要管理的場次。</p>
+          :cloudDone?<div className="space-y-3">
+            <h3 className="font-black">完成本機清除</h3>
+            {error&&<p role="alert" className="rounded-lg bg-red-100 p-3 text-red-900">{error}</p>}
+            <div className="flex flex-wrap justify-end gap-3">
+              <button type="button" disabled={busy} className="danger px-3 disabled:opacity-40" onClick={()=>void execute()}>{busy?'處理中…':'重試本機清除'}</button>
+            </div>
+          </div>
+          :!action?<div className="space-y-4">
+            <PublicBoardSettings key={session.id} session={session} disabled={busy}/>
+            <p className="text-sm text-slate-700">可在場次詳情匯出 Excel。清除或刪除會處理本場次資料，兩項操作均保留公司本機大名單、歷年超音波資料、其他場次與已下載的 Excel。</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <button type="button" className="secondary w-full border-amber-400 px-3 text-amber-900" onClick={()=>setAction('clear')}>{clearLabel}</button>
+                <p className="text-sm text-slate-700">{clearScope}</p>
+              </div>
+              <div className="space-y-2">
+                <button type="button" className="danger w-full px-3" onClick={()=>setAction('delete')}>刪除整個場次</button>
+                <p className="text-sm text-slate-700">{deleteScope}</p>
+              </div>
+            </div>
+          </div>
+          :<div className={`rounded-xl border-2 p-4 sm:p-5 ${risky?'border-red-500 bg-red-50':'border-amber-400 bg-amber-50'}`}>
+            <div className="flex gap-3">
+              <AlertTriangle className="shrink-0 text-red-700"/>
+              <div className="min-w-0 space-y-2">
+                <h3 className="text-lg font-black">{deleting?'確定要刪除這個健檢場次？':`確定要${clearLabel}？`}</h3>
+                <p>公司：{session.companyName}<br/>日期：{session.sessionDate}</p>
+                <p>{deleting?deleteScope:clearScope} 也會清除目前瀏覽器的本場次整理排程及上傳狀態。公司本機大名單、歷年超音波資料、其他場次與已下載的 Excel 均保留。</p>
+                <p>如需保留本場次報到及超音波檢查紀錄，請先完成 Excel 匯出。Excel 為作業紀錄報表，無法用來完整還原場次。</p>
+                {summary&&summary.checkedInIncomplete>0&&<p className={`font-bold ${summary.inProgress>0?'text-red-800':'text-amber-900'}`}>
+                  目前仍有 {summary.checkedInIncomplete} 位已報到受檢者尚未完成檢查{summary.inProgress>0?`，其中 ${summary.inProgress} 位正在檢查中`:''}。請確認現場作業狀況再{deleting?'刪除':'清除'}。
+                </p>}
+                {!summary&&<p>尚未確認此場次的最新人數，請確認現場作業狀況。</p>}
+                <p className="text-red-800">此操作無法從目前系統直接復原。</p>
+              </div>
+            </div>
+            <label className="mt-4 block">
+              <span className="label">請輸入「{confirmation}」以確認</span>
+              <input autoFocus className="input" value={phrase} onChange={event=>setPhrase(event.target.value)} disabled={busy}/>
+            </label>
+            {error&&<p role="alert" className="mt-3 rounded-lg bg-red-100 p-3 text-red-900">{error}</p>}
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <button type="button" disabled={busy} className="secondary px-3" onClick={cancel}>取消</button>
+              <button type="button" disabled={busy||phrase!==confirmation||!validTarget} className="danger px-3 disabled:opacity-40" onClick={()=>void execute()}>{busy?'處理中…':deleting?'確認刪除':'確認清除'}</button>
+            </div>
+          </div>}
+      </div>
+    </div>
+  </div>;
 }
+function participantCount(count:number|null|undefined){return count==null?'尚未確認':`${count} 人`;}
 function Stat({label,value}:{label:string;value:string}){return <div><dt className="text-xs font-bold text-slate-500">{label}</dt><dd className="mt-1 font-black">{value}</dd></div>}
 function Title({title,subtitle}:{title:string;subtitle:string}){return <div className="mb-5"><h2 className="text-2xl font-black">{title}</h2><p className="mt-1 text-slate-500">{subtitle}</p></div>}
 function Empty({text}:{text:string}){return <div className="grid min-h-36 place-items-center text-center text-slate-400">{text}</div>}
