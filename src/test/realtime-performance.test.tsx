@@ -74,6 +74,7 @@ const clearCounters=()=>{remote.listSessions.mockClear();remote.listParticipants
 const noQueries={participants:0,examinations:0,rooms:0,roomCount:0};
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
 let root:Root;let container:HTMLDivElement;
+const progress=()=>container.querySelector('[aria-label="現場進度（全場）"]')?.textContent;
 
 function payload(row:Record<string,unknown>,old:Record<string,unknown>={}):Payload{return{eventType:'UPDATE',new:row,old};}
 async function emit(table:string,value:Payload){
@@ -139,6 +140,7 @@ describe('App → Console Realtime request counters',()=>{
   it('搜尋和狀態不新增遠端讀取，Realtime 依原場次更新顯示並在切場時重設',async()=>{
     await mount();
     const channels=new Set(remote.channels);
+    const initial=progress();
     const search=container.querySelector<HTMLInputElement>('input[type="search"]')!;
     const status=container.querySelector<HTMLSelectElement>('[aria-label="狀態篩選"]')!;
     const setValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!;
@@ -146,7 +148,12 @@ describe('App → Console Realtime request counters',()=>{
       setValue.call(search,'counter-a');search.dispatchEvent(new Event('input',{bubbles:true}));
       status.value='已報到未完成';status.dispatchEvent(new Event('change',{bubbles:true}));
     });
+    await act(async()=>{setValue.call(search,'找不到');search.dispatchEvent(new Event('input',{bubbles:true}));});
+    expect(container.textContent).toContain('查無符合條件的受檢者');
+    expect(progress()).toBe(initial);
+    await act(async()=>{setValue.call(search,'counter-a');search.dispatchEvent(new Event('input',{bubbles:true}));});
     expect(counters()).toEqual(noQueries);
+    expect(remote.listSessions).not.toHaveBeenCalled();
     expect(remote.channels).toEqual(channels);
     const added=person('counter-a',{id:'new-person',name:'counter-a 新報到',checkinNo:'A2'});
     remote.participants.set('counter-a',[person('counter-a',{status:'已完成'}),added]);
@@ -154,13 +161,50 @@ describe('App → Console Realtime request counters',()=>{
     await emit('participants',{eventType:'INSERT',new:{id:added.id,session_id:added.sessionId},old:{}});
     await settle();await settle();
     expect(Array.from(container.querySelectorAll('tbody b'),name=>name.textContent)).toEqual([added.name]);
-    expect(container.textContent).toContain('2 人・已報到 2 人');
+    expect(progress()).toContain('已報到 2 人');
+    expect(progress()).toContain('已完成超音波 1 人');
     expect(search.value).toBe('counter-a');expect(status.value).toBe('已報到未完成');
     expect(counters()).toEqual({...noQueries,participants:1,examinations:1});
     expect(remote.listExaminations).toHaveBeenCalledExactlyOnceWith(['counter-a-person',added.id]);
     await chooseSession('counter-b');
     expect(Array.from(container.querySelectorAll('tbody b'),name=>name.textContent)).toEqual(['counter-b受檢者']);
     expect(search.value).toBe('');expect(status.value).toBe('全部');
+  });
+
+  it('進度沿用原同步狀態，首次載入、失敗和有效空資料各自呈現',async()=>{
+    const first=deferred<Participant[]>();remote.listParticipants.mockReturnValueOnce(first.promise);
+    await act(async()=>root.render(<App/>));
+    expect(progress()).toContain('現場進度尚未確認');
+    expect(progress()).not.toContain('0 人');
+    await act(async()=>first.resolve([]));
+    expect(progress()).toContain('今日排程 0 人');
+    remote.listParticipants.mockRejectedValueOnce(new Error('虛構清單讀取失敗'));
+    await emit('participants',payload({id:'counter-a-person',session_id:'counter-a'}));await settle();
+    expect(container.textContent).toContain('虛構清單讀取失敗');
+    expect(progress()).toContain('現場進度尚未確認');
+    expect(progress()).not.toContain('0 人');
+    await emit('participants',payload({id:'counter-a-person',session_id:'counter-a',status:'等候中'}));await settle();
+    expect(progress()).toContain('今日排程 1 人');
+    expect(progress()).toContain('已報到未完成 1 人（其中檢查中 0 人）');
+  });
+
+  it('同一受檢者各次狀態變更與刪除、清除更新全場進度',async()=>{
+    await mount();
+    for(const [status,completed,inProgress] of [
+      ['已叫號',0,0],['檢查中',0,1],['已完成',1,0],['等候中',0,0],['檢查中',0,1],['已完成',1,0],
+    ] as const){
+      remote.participants.set('counter-a',[person('counter-a',{status})]);
+      await emit('participants',payload({id:'counter-a-person',session_id:'counter-a',status}));await settle();
+      expect(progress()).toContain('今日排程 1 人');
+      expect(progress()).toContain(`已完成超音波 ${completed} 人`);
+      expect(progress()).toContain(`已報到未完成 ${1-completed} 人（其中檢查中 ${inProgress} 人）`);
+    }
+    remote.participants.set('counter-a',[]);
+    await emit('participants',{eventType:'DELETE',new:{},old:{id:'counter-a-person',session_id:'counter-a'}});await settle();
+    expect(progress()).toContain('今日排程 0 人');
+    expect(progress()).toContain('已報到 0 人');
+    expect(remote.listParticipants).toHaveBeenCalledTimes(7);
+    expect(remote.listSessions).not.toHaveBeenCalled();
   });
 
   it('three participant events in one short transaction burst coalesce into one roster query',async()=>{
@@ -199,11 +243,13 @@ describe('App → Console Realtime request counters',()=>{
     await emit('participants',payload({id:'counter-a-person',session_id:'counter-a'}));await settle();
     expect(remote.listParticipants).toHaveBeenCalledTimes(1);
     await chooseSession('counter-b');expect(container.textContent).toContain('counter-b受檢者');
+    const nextProgress=progress();
     clearCounters();
     await act(async()=>{old.resolve([person('counter-a',{name:'不得顯示的舊回應'})]);});await settle();
     await emit('participants',payload({id:'counter-a-person',session_id:'counter-a'}));
     await emit('examinations',payload({id:'old-exam',participant_id:'counter-a-person'}));await settle();
     expect(counters()).toEqual(noQueries);
+    expect(progress()).toBe(nextProgress);
     expect(container.textContent).toContain('counter-b受檢者');expect(container.textContent).not.toContain('不得顯示的舊回應');
   });
 
@@ -218,5 +264,6 @@ describe('App → Console Realtime request counters',()=>{
     await emit('examinations',payload({id:'current-exam',participant_id:'counter-a-person',status:'completed'}));await settle();
     expect(counters()).toEqual({...noQueries,examinations:1});
     expect(container.querySelector('tbody')?.textContent).toContain('1 件');
+    expect(progress()).toContain('已完成超音波 0 人');
   });
 });

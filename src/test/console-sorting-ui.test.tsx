@@ -35,7 +35,7 @@ function setRooms(roomCount=4,syncedRoomCount?:number){
   vi.mocked(useRoomStates).mockReturnValue({rooms:getRoomIds(roomCount).map(roomId=>({sessionId:session.id,roomId,status:'idle',updatedAt:null})),loading:false,error:'',refresh:vi.fn(async()=>{}),acceptRoom:vi.fn(),...(syncedRoomCount===undefined?{}:{roomCount:syncedRoomCount})});
 }
 async function render(participants:Participant[],current:Session|null=session){
-  await act(async()=>{root.render(<UltrasoundConsole current={current} participants={participants} onChanged={changed} onError={errors} canRoom/>);});
+  await act(async()=>{root.render(<UltrasoundConsole current={current} participants={participants} participantsReady={true} onChanged={changed} onError={errors} canRoom/>);});
 }
 function names(){return Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).flatMap(row=>{const name=row.querySelector('b')?.textContent;return name?[name]:[];});}
 function queueNumbers(simple=false){return Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).filter(row=>row.querySelector('b')).map(row=>row.cells[simple?0:1].textContent);}
@@ -127,7 +127,7 @@ describe('控制台排序只調整現場顯示',()=>{
     await filterStatus('全部');
     await search('   ');expect(names()).toEqual(baseline);
     await search('');expect(names()).toEqual(baseline);
-    expect(container.textContent).toContain('4 人・已報到 2 人');
+    expect(container.textContent).toContain('已報到 2 人');
     expect(container.querySelector('[aria-label="診間狀態"]')?.textContent).toBe(roomStatus);
     expect(JSON.stringify(rows)).toBe(original);
     expect(list).toHaveBeenCalledExactlyOnceWith(['a','b','c','d']);
@@ -155,7 +155,12 @@ describe('控制台排序只調整現場顯示',()=>{
     const statuses:WorkStatus[]=['等候中','已叫號','上廁所','心電圖','先做其他','檢查中','未報到','已完成'];
     const rows=statuses.map((status,index)=>person(String(index),`A${index+1}`,status,{name:` ${status}測試`}));
     rows.push(person('b','B1','檢查中',{name:'其他組測試',groupCode:'B'}));
-    await render(rows);await selectGroup('A');await clickHeader('報到編號');await clickHeader('報到編號');
+    await render(rows);
+    const summary=container.querySelector('[aria-label="現場進度（全場）"]')!;
+    const fullProgress=summary.textContent;
+    expect(fullProgress).toContain('今日排程 9 人');
+    expect(fullProgress).toContain('已報到未完成 7 人（其中檢查中 2 人）');
+    await selectGroup('A');await clickHeader('報到編號');await clickHeader('報到編號');
     await search('測試');await filterStatus('已報到未完成');
     expect(queueNumbers()).toEqual(['A6','A5','A4','A3','A2','A1']);
     expect(container.textContent).toContain('顯示 6／8 人');
@@ -165,6 +170,9 @@ describe('控制台排序只調整現場顯示',()=>{
     expect(container.textContent).toContain('此分組尚無今日受檢者');
     expect(container.textContent).not.toContain('查無符合條件的受檢者');
     expect(statusSelect().value).toBe('已完成');expect(searchInput().value).toBe('測試');
+    expect(summary.textContent).toBe(fullProgress);
+    expect(list).toHaveBeenCalledOnce();
+    expect(getStandardWaitingQueue).toHaveBeenCalledExactlyOnceWith(session.id);
   });
 
   it('同場次刷新依新名單與狀態重算，切場與重進只重設新增條件及原有排序',async()=>{
@@ -174,7 +182,7 @@ describe('控制台排序只調整現場顯示',()=>{
     await render([first,second]);await selectGroup('A');await selectSort('queue');
     await search('要查詢');await filterStatus('已報到未完成');expect(names()).toEqual(['要查詢甲']);
     await render([{...first,status:'已完成'},second,third],{...session});
-    expect(names()).toEqual(['要查詢丙']);expect(container.textContent).toContain('3 人・已報到 3 人');
+    expect(names()).toEqual(['要查詢丙']);expect(container.textContent).toContain('已報到 3 人');
     expect(searchInput().value).toBe('要查詢');expect(statusSelect().value).toBe('已報到未完成');
     const next={...session,id:'next-session'};
     const nextRows=[person('new-a','A1','已完成',{sessionId:next.id}),person('new-b','B1','檢查中',{sessionId:next.id,groupCode:'B'})];

@@ -125,14 +125,14 @@ describe('App 標準與簡易場次模式分流',()=>{
     expect(statistics(container)).not.toHaveProperty('今日排程');expect(statistics(container)).not.toHaveProperty('未報到');
     await click(container,'返回報到站');expect(container.querySelector('[data-checkin-mode]')?.getAttribute('data-checkin-mode')).toBe('simple');
     expect(container.querySelector('[data-checkin-session]')?.getAttribute('data-checkin-session')).toBe('created-session');
-    expect(container.textContent).toContain('簡易模式｜已報到 0 人');
+    expect(container.textContent).toContain('已報到 0 人');
   });
 
   it('既有簡易場次直接 render SimpleCheckin，摘要及管理視窗只顯示實際已報到／已完成',async()=>{
     remote.sessions=[session({id:'simple-session',workflowMode:'simple'})];
     remote.people.set('simple-session',[1,2,3].map(index=>participant('simple-session',index,{slot:null,groupCode:null,queueNumber:index,checkinNo:String(index)})));
     const container=await mount();expect(container.querySelector('[data-checkin-mode]')?.getAttribute('data-checkin-mode')).toBe('simple');
-    expect(remote.standardCheckin.mock.calls.every(call=>(call[0] as CheckinProps).current===null)).toBe(true);expect(container.textContent).toContain('簡易模式｜已報到 3 人');
+    expect(remote.standardCheckin.mock.calls.every(call=>(call[0] as CheckinProps).current===null)).toBe(true);expect(container.textContent).toContain('已報到 3 人');
     expect(container.textContent).not.toContain('今日排程');expect(container.textContent).not.toContain('未報到');
     await click(container,'場次管理');expect(statistics(container)).toMatchObject({'場次模式':'簡易模式','已報到':'3 人','已完成超音波':'1 人'});
     expect(statistics(container)).not.toHaveProperty('今日排程');expect(statistics(container)).not.toHaveProperty('未報到');

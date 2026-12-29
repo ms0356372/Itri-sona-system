@@ -254,6 +254,7 @@ describe('App 權限背景確認不中斷真實名單匯入',()=>{
     await until(()=>preparation()?.textContent?.includes('本機上次成功上傳 1 筆')??false);
     expect(preparation()?.textContent).toContain('本機大名單已保存 1 筆');
     expect(preparation()?.textContent).toContain('本場次本機整理後排程已保存 1 筆');
+    expect(container.querySelector('[aria-label="現場進度（全場）"]')?.textContent).toContain('今日排程 0 人');
     expect(container.querySelector('[data-checkin-work]')).not.toBeNull();
     expect(remote.listSessions).toHaveBeenCalledOnce();
     expect(remote.listParticipants).toHaveBeenCalledTimes(participantReads);
@@ -261,6 +262,7 @@ describe('App 權限背景確認不中斷真實名單匯入',()=>{
     expect(remote.subscribeSessions).toHaveBeenCalledOnce();
     await click('場次管理');
     expect(preparation()).toBeNull();
+    expect(container.querySelector('[aria-label="現場進度（全場）"]')).toBeNull();
   });
 
   it('無場次或報到站撤權時不讀準備資料，舊讀取不能顯示於撤權後畫面',async()=>{

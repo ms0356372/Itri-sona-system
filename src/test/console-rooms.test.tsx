@@ -39,7 +39,7 @@ async function until(condition:()=>boolean){
   throw new Error('診間狀態未在預期時間更新。');
 }
 async function render(participants:Participant[]=[],current:Session|null=session,canRoom=true){
-  await act(async()=>{root.render(<UltrasoundConsole current={current} participants={participants} onChanged={changed} onError={errors} canRoom={canRoom}/>);});
+  await act(async()=>{root.render(<UltrasoundConsole current={current} participants={participants} participantsReady={true} onChanged={changed} onError={errors} canRoom={canRoom}/>);});
 }
 function button(label:string){return Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(element=>element.textContent===label);}
 async function click(label:string){const element=button(label);if(!element)throw new Error(`找不到按鈕：${label}`);await act(async()=>{element.click();});}
@@ -133,7 +133,7 @@ describe('超音波控制台診間狀態',()=>{
   });
 
   it('未明確提供診間權限時預設不顯示追加檢查',async()=>{
-    await act(async()=>{root.render(<UltrasoundConsole current={session} participants={[person({status:'已完成'})]} onChanged={changed} onError={errors}/>);});
+    await act(async()=>{root.render(<UltrasoundConsole current={session} participants={[person({status:'已完成'})]} participantsReady={true} onChanged={changed} onError={errors}/>);});
     expect(button('追加檢查')).toBeUndefined();
     expect(enqueueAdditionalExamination).not.toHaveBeenCalled();
   });

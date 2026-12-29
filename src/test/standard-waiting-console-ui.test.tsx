@@ -21,7 +21,7 @@ let root:Root;let container:HTMLDivElement;let changed:ReturnType<typeof vi.fn>;
 const defaultRows=()=>[1,2,3,4,5].map(id=>person(String(id)));
 const defaultRanks=()=>new Map([['1',1],['2',2],['3',3],['4',4],['5',5]]);
 function deferred<T>(){let resolve!:(value:T)=>void;let reject!:(error:unknown)=>void;const promise=new Promise<T>((accept,deny)=>{resolve=accept;reject=deny;});return{promise,resolve,reject};}
-async function render(rows=defaultRows(),current:Session|null=session,canRoom=false){await act(async()=>{root.render(<UltrasoundConsole current={current} participants={rows} onChanged={changed} onError={errors} canRoom={canRoom}/>);});}
+async function render(rows=defaultRows(),current:Session|null=session,canRoom=false){await act(async()=>{root.render(<UltrasoundConsole current={current} participants={rows} participantsReady={true} onChanged={changed} onError={errors} canRoom={canRoom}/>);});}
 function names(){return Array.from(container.querySelectorAll('tbody tr b')).map(node=>node.textContent);}
 function row(id:string){const result=Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).find(element=>element.querySelector('b')?.textContent===id);if(!result)throw new Error(`missing row ${id}`);return result;}
 function button(label:string,scope:ParentNode=container){return Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(element=>element.textContent===label);}
@@ -108,14 +108,20 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
     expect(container.textContent).toContain('候檢順位讀取中');
     expect(container.textContent).toContain('顯示 0／1 人（目前可顯示）');
     expect(container.textContent).not.toContain('查無符合條件');
+    const summary=container.querySelector('[aria-label="現場進度（全場）"]')!;
+    const fullProgress=summary.textContent;
+    expect(fullProgress).toContain('今日排程 6 人');
+    expect(fullProgress).toContain('已報到未完成 6 人（其中檢查中 1 人）');
     await act(async()=>pending.reject(new Error('network')));
     expect(names()).toEqual([]);
     expect(container.textContent).toContain('目前無法確認候檢順序，請重試');
     expect(container.textContent).not.toContain('此分組尚無今日受檢者');
+    expect(summary.textContent).toBe(fullProgress);
     await click('重試');
     expect(names()).toEqual(['4']);
     expect(container.textContent).toContain('顯示 1／6 人');
     expect(button('提早安排',row('4'))).toBeDefined();
+    expect(summary.textContent).toBe(fullProgress);
     expect(queue).toHaveBeenCalledTimes(2);
   });
 

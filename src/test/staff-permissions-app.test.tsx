@@ -222,11 +222,13 @@ describe('App 帳號頁面權限、資料載入與同步',()=>{
 
   it('三頁權限全被撤銷時清除畫面與資料訂閱，舊回呼不會再查詢資料',async()=>{
     const container=await mount();expect(container.textContent).toContain('今日受檢者');
+    expect(container.querySelector('[aria-label="現場進度（全場）"]')?.textContent).toContain('今日排程 1 人');
     const oldSessionListener=[...remote.sessionListeners][0];const oldParticipantListener=[...remote.participantListeners][0];
     const reads=remote.listParticipants.mock.calls.length;const sessionReads=remote.listSessions.mock.calls.length;
     remote.permissions.set('staff-1',staff({canRegistration:false,canConsole:false,canRoom:false}));await emitPermissions();
     expect(container.textContent).toContain('此帳號目前沒有可使用的工作頁面');
     expect(container.textContent).not.toContain('今日受檢者');expect(container.textContent).not.toContain('ITRI');
+    expect(container.querySelector('[aria-label="現場進度（全場）"]')).toBeNull();
     expect(navigation(container)).toEqual([]);expect(activePage(container)).toBeNull();
     expect(remote.sessionListeners.size).toBe(0);expect(remote.participantListeners.size).toBe(0);
     expect(remote.unsubscribeSessions).toHaveBeenCalled();expect(remote.unsubscribeParticipants).toHaveBeenCalled();

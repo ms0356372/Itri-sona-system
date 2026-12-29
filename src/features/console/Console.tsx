@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {Bell,Plus,Users,X} from 'lucide-react';
+import {Bell,Plus,X} from 'lucide-react';
 import type {Examination,Participant,Session,UltrasoundItemName,WorkStatus} from '../../types';
 import {ultrasoundItemNames} from '../../types';
 import {formatAdditionalExaminationError,formatError,formatPromotionError} from '../../lib/errors';
@@ -12,6 +12,7 @@ import {createRefreshCoalescer,type RefreshCoalescer} from '../sync/refresh';
 import {getQueueNumber,isSimpleSession} from '../workflow/mode';
 import {getAssignedRoom,sortConsoleRows,type ConsoleSortDirection,type ConsoleSortMode} from './sorting';
 import {useWaitingQueue} from '../workflow/useWaitingQueue';
+import {SessionProgressSummary} from '../workflow/SessionProgressSummary';
 
 const waiting:Extract<WorkStatus,'等候中'|'上廁所'|'心電圖'|'先做其他'>[]=['等候中','上廁所','心電圖','先做其他'];
 const statusFilters=['全部','已報到未完成','已完成'] as const;
@@ -20,7 +21,7 @@ const roomLabel=(roomId:string|null|undefined)=>{
   const number=getRoomNumber(roomId);
   return number?`診間${number}`:null;
 };
-export function UltrasoundConsole({current,participants,onChanged,onError,canRoom=false}:{current:Session|null;participants:Participant[];onChanged:()=>Promise<void>;onError:(message:string)=>void;canRoom?:boolean}){
+export function UltrasoundConsole({current,participants,participantsReady,onChanged,onError,canRoom=false}:{current:Session|null;participants:Participant[];participantsReady:boolean;onChanged:()=>Promise<void>;onError:(message:string)=>void;canRoom?:boolean}){
   const simple=isSimpleSession(current);
   const waitingQueue=useWaitingQueue(current,participants);
   const[group,setGroup]=useState<'全部'|Participant['groupCode']>('全部');const[busy,setBusy]=useState('');const[examinations,setExaminations]=useState<Examination[]>([]);const[adding,setAdding]=useState<Participant|null>(null);const[additionalItems,setAdditionalItems]=useState<UltrasoundItemName[]>([]);
@@ -88,10 +89,11 @@ export function UltrasoundConsole({current,participants,onChanged,onError,canRoo
   const toggle=(item:UltrasoundItemName)=>setAdditionalItems(old=>old.includes(item)?old.filter(value=>value!==item):[...old,item]);
   const submitAdditional=async()=>{if(!canRoomRef.current||!adding||adding.sessionId!==currentSessionRef.current||!additionalItems.length)return;if(!areValidUltrasoundItems(additionalItems)){onError('追加檢查項目資料異常，請重新選擇。');return;}await action(adding.id,async()=>{await enqueueAdditionalExamination(adding.id,additionalItems);setAdding(null);},formatAdditionalExaminationError,true);};
   return <section><div className="mb-5"><h2 className="text-2xl font-black">超音波控制台</h2><p className="mt-1 text-slate-500">即時顯示目前場次的雲端今日名單、報到與候檢狀態。</p></div>
-    {!current?<div className="rounded-2xl bg-white p-10 text-center text-slate-500">請先選擇場次。</div>:<><div className="mb-4 space-y-3 rounded-2xl bg-white p-5 shadow-sm"><div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-x-2 gap-y-1 lg:gap-x-4"><b className="max-w-full break-words">{current.companyName}｜{current.sessionDate}</b><div role="group" aria-label="診間狀態" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 lg:gap-x-3">{roomIds.map(roomId=>{const status=roomLoading||roomError?null:rooms.find(room=>room.roomId===roomId)?.status;const label=status?roomStatusLabels[status]:roomLoading?'讀取中':'狀態未確認';return <span key={roomId} role="img" aria-label={`${roomLabel(roomId)}：${label}`} className="inline-flex items-center gap-1 whitespace-nowrap"><span><span className="hidden lg:inline">診間</span>{getRoomNumber(roomId)}</span><span aria-hidden="true" className={`h-2 w-2 rounded-full ${status?roomStatusDotClasses[status]:'bg-slate-400'}`}/>{(status==='away'||!status)&&<span className={status==='away'?'font-bold text-yellow-800':''}>{label}</span>}</span>;})}</div></div><p className="text-sm text-slate-500"><Users className="mr-1 inline" size={16}/>{participants.length} 人・已報到 {participants.filter(p=>p.checkedInAt).length} 人</p>{roomError&&<p role="alert" className="mt-1 text-sm text-red-700">{roomError}<button type="button" className="ml-2 font-bold underline" onClick={()=>void refreshRooms().catch(()=>{})}>重試</button></p>}</div><div className="flex min-w-0 flex-wrap items-center gap-3 sm:flex-1 sm:justify-end">
+    {!current?<div className="rounded-2xl bg-white p-10 text-center text-slate-500">請先選擇場次。</div>:<><div className="mb-4 space-y-3 rounded-2xl bg-white p-5 shadow-sm"><div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-x-2 gap-y-1 lg:gap-x-4"><b className="max-w-full break-words">{current.companyName}｜{current.sessionDate}</b><div role="group" aria-label="診間狀態" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 lg:gap-x-3">{roomIds.map(roomId=>{const status=roomLoading||roomError?null:rooms.find(room=>room.roomId===roomId)?.status;const label=status?roomStatusLabels[status]:roomLoading?'讀取中':'狀態未確認';return <span key={roomId} role="img" aria-label={`${roomLabel(roomId)}：${label}`} className="inline-flex items-center gap-1 whitespace-nowrap"><span><span className="hidden lg:inline">診間</span>{getRoomNumber(roomId)}</span><span aria-hidden="true" className={`h-2 w-2 rounded-full ${status?roomStatusDotClasses[status]:'bg-slate-400'}`}/>{(status==='away'||!status)&&<span className={status==='away'?'font-bold text-yellow-800':''}>{label}</span>}</span>;})}</div></div>{roomError&&<p role="alert" className="mt-1 text-sm text-red-700">{roomError}<button type="button" className="ml-2 font-bold underline" onClick={()=>void refreshRooms().catch(()=>{})}>重試</button></p>}</div><div className="flex min-w-0 flex-wrap items-center gap-3 sm:flex-1 sm:justify-end">
         {!simple&&<div className="flex max-w-full flex-wrap gap-2">{(['全部','A','B','C','D','E','F','G'] as const).map(code=><button key={code} className={group===code?'primary min-h-10 px-3':'secondary min-h-10 px-3'} onClick={()=>setGroup(code)}>{code}</button>)}</div>}
         <label className="flex items-center gap-2 text-sm font-bold text-slate-600">排序：<select aria-label="排序" className="input min-h-10 w-auto py-1" value={sortMode} onChange={e=>selectSort(e.target.value as ConsoleSortMode)}><option value="priority">現場優先</option><option value="queue">報到號碼</option><option value="room">診間</option></select></label>
       </div></div>
+        <SessionProgressSummary session={current} participants={participants} participantsReady={participantsReady}/>
         <div className="flex flex-wrap items-center gap-2">
           <input type="search" aria-label="搜尋姓名、工號或報到號碼" placeholder="搜尋姓名、工號或報到號碼" className="input min-h-10 min-w-0 sm:w-64" value={search} onChange={event=>setSearch(event.target.value)}/>
           <label className="flex items-center gap-2 text-sm font-bold text-slate-600">
