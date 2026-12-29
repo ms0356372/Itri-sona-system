@@ -6,6 +6,7 @@ import * as database from '../features/roster/db';
 import {exportPreparedRoster,readDailyFile,readMasterFile} from '../features/roster/excel';
 import {downloadImportTemplate} from '../features/import-help/templates';
 import {uploadPreparedSchedule} from '../features/schedule/service';
+import {preparedScheduleSignature} from '../features/roster/uploadStatus';
 import type {DailySchedulePerson,MasterPerson,PreparedPerson} from '../features/roster/types';
 import type {ImportResult,Session} from '../types';
 
@@ -38,16 +39,31 @@ const button=(label:string)=>{const element=buttons(label)[0];if(!element)throw 
 const dailyCard=()=>Array.from(container.querySelectorAll('h3')).find(element=>element.textContent==='2. 廠商提供資料（每日排程）')?.closest('section');
 async function click(element:HTMLElement){await act(async()=>{element.click();});}
 async function render(rows:PreparedPerson[]=[],current:Session=session){
-  await database.replacePreparedSchedule(session.id,rows);
-  await act(async()=>{root.render(<RosterManager current={current} participants={[]} onUploaded={onUploaded} setNotice={notices}/>);});
+  await database.replacePreparedSchedule(current.id,rows);
+  await act(async()=>{root.render(<RosterManager key={current.id} current={current} participants={[]} onUploaded={onUploaded} setNotice={notices}/>);});
   await until(()=>container.textContent?.includes('已匯入 1 筆')??false);
 }
 async function importDaily(rows:DailySchedulePerson[]){
+  const calls=notices.mock.calls.length;
   dailyReader.mockResolvedValueOnce(rows);
   const input=dailyCard()!.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input,'files',{value:[new File(['excel'],'daily.xlsx')],configurable:true});
   await act(async()=>{input.dispatchEvent(new Event('change',{bubbles:true}));});
-  await until(()=>notices.mock.calls.length>0);
+  await until(()=>notices.mock.calls.length>calls);
+}
+
+const searchInput=()=>container.querySelector<HTMLInputElement>('input[aria-label="搜尋姓名或工號"]')!;
+const tableRows=()=>Array.from(container.querySelectorAll<HTMLTableRowElement>('.roster-preview-table tbody tr'));
+const displayed=()=>tableRows().map(row=>[
+  row.cells[0].textContent,
+  row.cells[1].querySelector('input')!.value,
+  row.cells[2].querySelector('input')!.value,
+]);
+const field=(row:ParentNode,label:string)=>Array.from(row.querySelectorAll<HTMLInputElement>('input')).find(input=>input.getAttribute('aria-label')?.endsWith(` ${label}`))!;
+const inspect=(label:string)=>container.textContent?.includes(label)??false;
+async function type(input:HTMLInputElement,value:string){
+  const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!;
+  await act(async()=>{set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));});
 }
 
 describe('標準模式每日排程卡片操作',()=>{
@@ -67,6 +83,158 @@ describe('標準模式每日排程卡片操作',()=>{
     container=document.createElement('div');document.body.append(container);root=createRoot(container);
   });
   afterEach(async()=>{await act(async()=>{root.unmount();});container.remove();vi.restoreAllMocks();actEnvironment.IS_REACT_ACT_ENVIRONMENT=false;});
+
+  it('姓名及工號部分搜尋保留順序與序號，僅讀取已載入資料，空結果不改上傳狀態',async()=>{
+    const sameName={...prepared,localId:'same-name',employeeNo:'125',sequence:2};
+    const other={...prepared,localId:'other-row',name:'LIN 測試',employeeNo:'00024',sequence:3};
+    const rows=[prepared,sameName,other];
+    const metadata={sessionId:session.id,lastUploadedAt:'2026-10-08T03:36:00Z',lastUploadedCount:3,uploadedPreparedSignature:preparedScheduleSignature(rows)};
+    await database.savePreparedUpload(metadata);
+    await render(rows);
+    await until(()=>inspect('顯示 3／3 筆')&&inspect('已上傳 3 筆・11:36'));
+    expect(searchInput().value).toBe('');
+    const all=displayed();
+    expect(all).toEqual(rows.map(row=>[String(row.sequence),row.employeeNo,row.name]));
+    const operations=[vi.spyOn(database,'getCompanyMaster'),vi.spyOn(database,'getPreparedSchedule'),vi.spyOn(database,'getPreparedUpload'),vi.spyOn(database,'replacePreparedSchedule'),vi.spyOn(database,'savePreparedUpload'),vi.spyOn(Storage.prototype,'setItem')];
+    const url=location.href;
+    for(const [query,expected] of [[' 王小 ',all.slice(0,2)],['00125',[all[0]]],['125',all.slice(0,2)],[' lin ',[all[2]]],['1234',[]],['A123456789',[]],['一般',[]],['   ',all],['',all]] as const){
+      await type(searchInput(),query);
+      expect(displayed()).toEqual(expected);
+      expect(inspect(`顯示 ${expected.length}／3 筆`)).toBe(true);
+      expect(inspect('查無符合條件的排程')).toBe(expected.length===0);
+      expect(inspect('已上傳 3 筆・11:36')).toBe(true);
+    }
+    for(const operation of [...operations,upload,dailyReader,download])expect(operation).not.toHaveBeenCalled();
+    expect(location.href).toBe(url);
+    expect(await database.getPreparedSchedule(session.id)).toEqual(rows);
+    expect(await database.getPreparedUpload(session.id)).toEqual(metadata);
+  });
+
+  it.each(['姓名','工號'])('搜尋後修改%s至不匹配可繼續編輯，移除只影響指定 localId',async label=>{
+    const sameName={...prepared,localId:'same-name',employeeNo:'125',sequence:2};
+    const sameNumber={...prepared,localId:'same-number',name:'另一位測試人員',sequence:3};
+    await render([prepared,sameName,sameNumber]);
+    await until(()=>tableRows().length===3);
+    const persist=vi.spyOn(database,'replacePreparedSchedule');
+    const search=searchInput();
+    await type(search,label==='姓名'?'王小明':'00125');
+    const row=tableRows()[0];
+    const slot=field(row,'時段');
+    await act(async()=>slot.focus());
+    await type(slot,'08:00~08:30');
+    expect(persist).toHaveBeenLastCalledWith(session.id,[{...prepared,slot:'08:00~08:30'},sameName,sameNumber]);
+    const target=field(row,label);
+    await act(async()=>target.focus());
+    await type(target,label==='姓名'?'陳':'9');
+    expect(document.activeElement).toBe(target);
+    expect(tableRows()[0]).toBe(row);
+    expect(inspect('顯示 2／3 筆')).toBe(true);
+    const finalValue=label==='姓名'?'陳測試更名':'90246';
+    await type(target,finalValue);
+    expect(target.value).toBe(finalValue);
+    expect(document.activeElement).toBe(target);
+    await act(async()=>slot.focus());
+    expect(tableRows()[0]).toBe(row);
+    await act(async()=>search.focus());
+    expect(row.isConnected).toBe(false);
+    expect(inspect('顯示 1／3 筆')).toBe(true);
+    expect(search.value).toBe(label==='姓名'?'王小明':'00125');
+    const edited={...prepared,slot:'08:00~08:30',[label==='姓名'?'name':'employeeNo']:finalValue};
+    expect(persist).toHaveBeenLastCalledWith(session.id,[edited,sameName,sameNumber]);
+    await click(tableRows()[0].querySelector('button')!);
+    expect(inspect('顯示 0／2 筆')).toBe(true);
+    expect(inspect('查無符合條件的排程')).toBe(true);
+    const kept=[edited,{...(label==='姓名'?sameNumber:sameName),sequence:2}];
+    expect(persist).toHaveBeenLastCalledWith(session.id,kept);
+    await type(search,'');
+    expect(displayed()).toEqual(kept.map(person=>[String(person.sequence),person.employeeNo,person.name]));
+    expect(await database.getPreparedSchedule(session.id)).toEqual(kept);
+  });
+
+  it('零筆搜尋結果仍匯出與上傳完整排程，metadata 只隨實際修改變更',async()=>{
+    const rows=[prepared,{...prepared,localId:'other-export',employeeNo:'00789',name:'另位測試人員',sequence:2}];
+    await render(rows);
+    await until(()=>tableRows().length===2);
+    await type(searchInput(),'查不到');
+    await click(button('匯出整理後 Excel'));
+    await until(()=>download.mock.calls.length===1);
+    expect(download).toHaveBeenCalledExactlyOnceWith(rows,session.companyName,session.sessionDate);
+    upload.mockResolvedValueOnce({inserted:2,skipped:0});
+    await click(button('確認並上傳今日排程'));
+    await until(()=>onUploaded.mock.calls.length===1);
+    expect(upload).toHaveBeenCalledExactlyOnceWith(session.id,rows);
+    const saved=await database.getPreparedUpload(session.id);
+    expect(saved).toMatchObject({lastUploadedCount:2,uploadedPreparedSignature:preparedScheduleSignature(rows)});
+    expect(saved?.lastUploadedAt).toBeTruthy();
+    await type(searchInput(),'00789');
+    expect(inspect('已上傳 2 筆')).toBe(true);
+    expect(await database.getPreparedUpload(session.id)).toEqual(saved);
+    const item=field(tableRows()[0],'項目');
+    await type(item,'測試變更');
+    expect(inspect('排程內容已變更，請重新上傳')).toBe(true);
+    expect(await database.getPreparedSchedule(session.id)).toEqual([rows[0],{...rows[1],item:'測試變更'}]);
+    expect(await database.getPreparedUpload(session.id)).toEqual(saved);
+  });
+
+  it('搜尋保留實際新增與待確認流程，重新匯入後依新資料重新顯示',async()=>{
+    const original={...prepared,localId:'initial-search-row',employeeNo:'00888',name:'既有隱藏人員'};
+    await render([original]);
+    await until(()=>tableRows().length===1);
+    const search=searchInput();
+    await type(search,'王小');
+    await click(button('從大名單新增'));
+    const choice=Array.from(container.querySelectorAll('div[role="dialog"] button')).find(button=>button.textContent?.includes(person.employeeNo)) as HTMLButtonElement;
+    await click(choice);
+    await click(button('加入今日整理後排程'));
+    expect(displayed()).toEqual([['2','00125','王小明']]);
+    await click(button('新增全新人員'));
+    const dialog=container.querySelector('[role="dialog"]')!;
+    const inputFor=(label:string)=>Array.from(dialog.querySelectorAll('label')).find(node=>node.querySelector('span')?.textContent===label)!.querySelector('input')!;
+    for(const [label,value] of [['工號','00555'],['姓名','新測試人員'],['項目','一般']])await type(inputFor(label),value);
+    await click(button('加入今日整理後排程'));
+    expect(inspect('顯示 1／3 筆')).toBe(true);
+    expect((await database.getPreparedSchedule(session.id)).map(row=>row.employeeNo)).toEqual(['00888','00125','00555']);
+
+    await importDaily([daily,{...daily,sourceRow:3,employeeNo:'00999',name:'未比對人員'}]);
+    expect(search.value).toBe('王小');
+    expect(displayed()).toEqual([['1','00125','王小明']]);
+    expect(inspect('顯示 1／1 筆')).toBe(true);
+    await type(search,'00999');
+    expect(inspect('顯示 0／1 筆')).toBe(true);
+    expect(inspect('待確認資料')).toBe(true);
+    expect(button('確認並上傳今日排程').disabled).toBe(true);
+    expect(button('匯出整理後 Excel').disabled).toBe(true);
+    const issue=container.querySelector('article')!;
+    const finalItem=Array.from(issue.querySelectorAll('label')).find(label=>label.textContent?.includes('最終項目'))!.querySelector('input')!;
+    await type(finalItem,'一般');
+    await click(button('確認無誤，仍使用大名單的項目'));
+    expect(displayed()).toEqual([['2','00999','未比對人員']]);
+    expect(search.value).toBe('00999');
+    expect(button('確認並上傳今日排程').disabled).toBe(false);
+    expect((await database.getPreparedSchedule(session.id)).map(row=>row.employeeNo)).toEqual(['00125','00999']);
+  });
+
+  it('切場及離開名單管理重設搜尋，空排程與空結果不同',async()=>{
+    await render([prepared]);
+    await until(()=>tableRows().length===1);
+    await type(searchInput(),'不存在');
+    expect(inspect('查無符合條件的排程')).toBe(true);
+    const next={...session,id:'search-other-session'};
+    await render([],next);
+    expect(searchInput().value).toBe('');
+    expect(inspect('尚無整理後排程。')).toBe(true);
+    expect(inspect('顯示 0／0 筆')).toBe(true);
+    expect(inspect('查無符合條件的排程')).toBe(false);
+    expect(await database.getPreparedSchedule(session.id)).toEqual([prepared]);
+    await render([prepared],session);
+    await until(()=>tableRows().length===1);
+    await type(searchInput(),'不存在');
+    await act(async()=>root.render(null));
+    await render([prepared],session);
+    await until(()=>tableRows().length===1);
+    expect(searchInput().value).toBe('');
+    expect(displayed()).toEqual([['1','00125','王小明']]);
+  });
 
   it('標準模式在兩個選檔區提示表頭，仍可開啟原本的匯入規則說明',async()=>{
     await render();
@@ -239,6 +407,7 @@ describe('標準模式每日排程卡片操作',()=>{
     expect(dailyCard()).toBeUndefined();
     expect(buttons('匯出整理後 Excel')).toHaveLength(0);
     expect(buttons('確認並上傳今日排程')).toHaveLength(0);
+    expect(searchInput()).toBeNull();
     expect(container.querySelectorAll('input[type="file"]')).toHaveLength(1);
     expect(getPrepared).not.toHaveBeenCalled();expect(download).not.toHaveBeenCalled();expect(upload).not.toHaveBeenCalled();
   });
