@@ -711,9 +711,11 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     expect(container.querySelector('[data-checkin-session]')?.getAttribute('data-checkin-session')).toBe('session-b');
     expect(container.querySelector('[data-participant-count]')?.getAttribute('data-participant-count')).toBe('0');
     expect(container.textContent).not.toContain('session-a 受檢者');
-    expect(container.textContent).toContain('今日排程 0 人');
+    expect(container.textContent).toContain('現場進度尚未確認');
+    expect(container.querySelector('[aria-label="現場進度（全場）"]')?.textContent).not.toContain('今日排程 0 人');
     expect(currentCount(container)).toBe('2');
     await act(async()=>{resolveNext([participant('session-b')]);});
+    expect(container.querySelector('[aria-label="現場進度（全場）"]')?.textContent).toContain('今日排程 1 人');
     expect(container.textContent).toContain('session-b 受檢者');
     expect(container.textContent).not.toContain('session-a 受檢者');
     expect(container.querySelector('[data-participant-count]')?.getAttribute('data-participant-count')).toBe('1');
