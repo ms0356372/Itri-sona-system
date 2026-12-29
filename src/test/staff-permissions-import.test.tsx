@@ -55,6 +55,7 @@ vi.mock('../lib/time',async importOriginal=>({
 import App from '../App';
 import * as database from '../features/roster/db';
 import {readDailyFile,readMasterFile} from '../features/roster/excel';
+import {uploadPreparedSchedule} from '../features/schedule/service';
 
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
 const staff=(patch:Partial<StaffPermissions>={}):StaffPermissions=>({
@@ -92,6 +93,7 @@ function button(label:string){
 }
 async function click(label:string){await act(async()=>{button(label).click();});}
 function files(){return Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));}
+const preparation=()=>container.querySelector('[aria-label="本機資料準備"]');
 function expectSameRoster(input:HTMLInputElement){
   expect(input.isConnected).toBe(true);
   expect(files()).toContain(input);
@@ -148,6 +150,7 @@ describe('App 權限背景確認不中斷真實名單匯入',()=>{
     await database.rosterDb.masterPeople.clear();
     await database.rosterDb.companySettings.clear();
     await database.rosterDb.preparedPeople.clear();
+    await database.rosterDb.preparedUploads.clear();
     container=document.createElement('div');document.body.append(container);root=createRoot(container);
   });
   afterEach(async()=>{
@@ -229,6 +232,57 @@ describe('App 權限背景確認不中斷真實名單匯入',()=>{
     expect(button('匯出整理後 Excel').disabled).toBe(false);
     await act(async()=>{permissionRead.resolve(staff());});
     expectSameRoster(input);
+  });
+
+  it('名單管理匯入與上傳後回到首頁，顯示本機結果並維持原工作查詢',async()=>{
+    await database.replaceCompanyMaster('ITRI',[person('00125')]);
+    await database.setCompanyMasterLocked('ITRI',false);
+    await mountRoster('standard');
+    expect(preparation()).toBeNull();
+    await until(()=>files()[1]?.disabled===false);
+    dailyReader.mockResolvedValueOnce([{sourceRow:2,employeeNo:'00125',name:'受檢者 00125',scheduleDate:'2026-10-07',slot:'08:00',activity:'一般健檢',extension:''}]);
+    const input=files()[1];
+    Object.defineProperty(input,'files',{value:[new File(['fixture'],'daily.xlsx')]});
+    await act(async()=>input.dispatchEvent(new Event('change',{bubbles:true})));
+    await until(()=>!button('確認並上傳今日排程').disabled);
+    vi.spyOn(window,'confirm').mockReturnValue(true);
+    vi.mocked(uploadPreparedSchedule).mockResolvedValueOnce({inserted:1,skipped:0});
+    await click('確認並上傳今日排程');
+    await until(()=>container.textContent?.includes('上傳成功：新增 1 筆')??false);
+    const participantReads=remote.listParticipants.mock.calls.length;
+    await click('返回報到站');
+    await until(()=>preparation()?.textContent?.includes('本機上次成功上傳 1 筆')??false);
+    expect(preparation()?.textContent).toContain('本機大名單已保存 1 筆');
+    expect(preparation()?.textContent).toContain('本場次本機整理後排程已保存 1 筆');
+    expect(container.querySelector('[data-checkin-work]')).not.toBeNull();
+    expect(remote.listSessions).toHaveBeenCalledOnce();
+    expect(remote.listParticipants).toHaveBeenCalledTimes(participantReads);
+    expect(remote.subscribeParticipants).toHaveBeenCalledOnce();
+    expect(remote.subscribeSessions).toHaveBeenCalledOnce();
+    await click('場次管理');
+    expect(preparation()).toBeNull();
+  });
+
+  it('無場次或報到站撤權時不讀準備資料，舊讀取不能顯示於撤權後畫面',async()=>{
+    const read=vi.spyOn(database,'getPreparedSchedule');
+    remote.listSessions.mockResolvedValue([]);
+    const sessionChanged=deferred<Session[]>();
+    remote.listSessions.mockReturnValueOnce(sessionChanged.promise);
+    await act(async()=>{root.render(<App/>);});
+    await until(()=>container.textContent?.includes('請選擇工作場次')??false);
+    expect(preparation()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    const stored=deferred<Awaited<ReturnType<typeof database.getPreparedSchedule>>>();
+    read.mockReturnValueOnce(stored.promise);
+    await act(async()=>sessionChanged.resolve([session('standard')]));
+    await until(()=>read.mock.calls.length===1);
+    expect(preparation()?.textContent).toContain('本機資料讀取中');
+    remote.getPermissions.mockResolvedValueOnce(staff({canRegistration:false}));
+    await act(async()=>{window.dispatchEvent(new Event('focus'));});
+    await until(()=>container.textContent?.includes('此帳號目前沒有可使用的工作頁面')??false);
+    await act(async()=>stored.resolve([]));
+    expect(preparation()).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('focus 背景 DB 確認撤銷唯一 registration 權限後立即卸載名單畫面與工作訂閱',async()=>{
