@@ -6,6 +6,7 @@ import {callParticipant,updateWaitingStatus} from '../features/console/service';
 import {enqueueAdditionalExamination,listExaminations} from '../features/examination/service';
 import {useRoomStates} from '../features/room/useRoomStates';
 import {getRoomIds} from '../features/room/status';
+import {getStandardWaitingQueue} from '../features/workflow/service';
 import type {Examination,Participant,Session,WorkStatus} from '../types';
 
 type CloudPayload={eventType:string;new:Record<string,unknown>;old:Record<string,unknown>};
@@ -38,6 +39,16 @@ async function render(participants:Participant[],current:Session|null=session){
 }
 function names(){return Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).flatMap(row=>{const name=row.querySelector('b')?.textContent;return name?[name]:[];});}
 function queueNumbers(simple=false){return Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).filter(row=>row.querySelector('b')).map(row=>row.cells[simple?0:1].textContent);}
+const searchInput=()=>container.querySelector<HTMLInputElement>('input[type="search"][aria-label="搜尋姓名、工號或報到號碼"]')!;
+const statusSelect=()=>container.querySelector<HTMLSelectElement>('select[aria-label="狀態篩選"]')!;
+async function search(value:string){
+  const input=searchInput();
+  const setValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!;
+  await act(async()=>{setValue.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));});
+}
+async function filterStatus(value:string){
+  await act(async()=>{const select=statusSelect();select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));});
+}
 function sortSelect(){
   const select=container.querySelector<HTMLSelectElement>('select[aria-label="排序"]');
   if(!select)throw new Error('找不到排序選擇器。');
@@ -71,6 +82,7 @@ describe('控制台排序只調整現場顯示',()=>{
   beforeEach(()=>{
     actEnvironment.IS_REACT_ACT_ENVIRONMENT=true;
     realtime.handlers=[];realtime.rpc.mockReset();
+    vi.mocked(getStandardWaitingQueue).mockClear();
     list.mockReset();list.mockResolvedValue([]);
     vi.mocked(callParticipant).mockReset();vi.mocked(updateWaitingStatus).mockReset();vi.mocked(enqueueAdditionalExamination).mockReset();
     changed=vi.fn(async()=>{});errors=vi.fn();
@@ -89,6 +101,91 @@ describe('控制台排序只調整現場顯示',()=>{
     expect(names()).toEqual(['檢查中較小號','檢查中','已叫號','等候中','上廁所','心電圖','先做其他','未報到','已完成']);
     assertSort('priority','ascending',mode==='simple');
     expect(Array.from(sortSelect().options).map(option=>option.text)).toEqual(['現場優先','報到號碼','診間']);
+    expect(searchInput().value).toBe('');
+    expect(statusSelect().value).toBe('全部');
+    expect(Array.from(statusSelect().options,option=>option.text)).toEqual(['全部','已報到未完成','已完成']);
+  });
+
+  it('姓名、前導零工號、標準報到號碼支援部分比對，搜尋不觸發讀寫或訂閱',async()=>{
+    const rows=[person('a','A015','已叫號',{name:'王測試',employeeNo:'00125',note:'僅供測試的備註'}),person('b','B20','等候中',{name:'LIN 測試',employeeNo:'125',groupCode:'B'}),person('c','','未報到',{name:'無號測試',employeeNo:'00041',checkinNo:null}),person('d','','未報到',{name:'缺號測試',employeeNo:'00775',checkinNo:'—'})];
+    rows.forEach(Object.freeze);Object.freeze(rows);
+    const original=JSON.stringify(rows);
+    await render(rows);
+    const baseline=names();
+    const subscriptions=realtime.handlers.length;
+    const roomStatus=container.querySelector('[aria-label="診間狀態"]')?.textContent;
+    const write=vi.spyOn(Storage.prototype,'setItem');
+    const url=location.href;
+    for(const [query,expected] of [
+      [' 王測 ',['王測試']],[' 0012 ',['王測試']],[' a01 ',['王測試']],[' b20 ',['LIN 測試']],[' lin ',['LIN 測試']],['0041',['無號測試']],['—',[]],['null',[]],['僅供測試的備註',[]],
+    ] as const){
+      await search(query);expect(names()).toEqual(expected);
+    }
+    expect(container.textContent).toContain('查無符合條件的受檢者');
+    expect(container.textContent).toContain('顯示 0／4 人');
+    await filterStatus('已完成');
+    await filterStatus('全部');
+    await search('   ');expect(names()).toEqual(baseline);
+    await search('');expect(names()).toEqual(baseline);
+    expect(container.textContent).toContain('4 人・已報到 2 人');
+    expect(container.querySelector('[aria-label="診間狀態"]')?.textContent).toBe(roomStatus);
+    expect(JSON.stringify(rows)).toBe(original);
+    expect(list).toHaveBeenCalledExactlyOnceWith(['a','b','c','d']);
+    expect(getStandardWaitingQueue).toHaveBeenCalledExactlyOnceWith(session.id);
+    expect(realtime.handlers).toHaveLength(subscriptions);
+    expect(write).not.toHaveBeenCalled();
+    expect(location.href).toBe(url);
+  });
+
+  it('簡易搜尋使用實際顯示號碼與合法 fallback，狀態篩選保留原數字順序',async()=>{
+    const rows=[person('明確號碼','90','檢查中',{queueNumber:12}),person('舊版號碼','20','等候中',{queueNumber:null}),person('無效舊版','009','等候中'),person('已完成','3','已完成')];
+    await render(rows,simpleSession);await selectSort('queue');
+    expect(queueNumbers(true)).toEqual(['3','12','20','—']);
+    await search('2');expect(names()).toEqual(['明確號碼','舊版號碼']);
+    await search('90');expect(names()).toEqual([]);
+    await search('009');expect(names()).toEqual([]);
+    await search('無效');expect(queueNumbers(true)).toEqual(['—']);
+    await search('');await filterStatus('已報到未完成');expect(queueNumbers(true)).toEqual(['12','20','—']);
+    await filterStatus('已完成');expect(queueNumbers(true)).toEqual(['3']);
+    expect(container.querySelector('thead')?.textContent).not.toMatch(/組別|時段/);
+    expect(getStandardWaitingQueue).not.toHaveBeenCalled();
+  });
+
+  it('組別、搜尋、狀態取交集，保留降冪及原組別人數，空組別用原訊息',async()=>{
+    const statuses:WorkStatus[]=['等候中','已叫號','上廁所','心電圖','先做其他','檢查中','未報到','已完成'];
+    const rows=statuses.map((status,index)=>person(String(index),`A${index+1}`,status,{name:` ${status}測試`}));
+    rows.push(person('b','B1','檢查中',{name:'其他組測試',groupCode:'B'}));
+    await render(rows);await selectGroup('A');await clickHeader('報到編號');await clickHeader('報到編號');
+    await search('測試');await filterStatus('已報到未完成');
+    expect(queueNumbers()).toEqual(['A6','A5','A4','A3','A2','A1']);
+    expect(container.textContent).toContain('顯示 6／8 人');
+    await filterStatus('已完成');expect(queueNumbers()).toEqual(['A8']);
+    assertSort('queue','descending');
+    await selectGroup('C');expect(names()).toEqual([]);
+    expect(container.textContent).toContain('此分組尚無今日受檢者');
+    expect(container.textContent).not.toContain('查無符合條件的受檢者');
+    expect(statusSelect().value).toBe('已完成');expect(searchInput().value).toBe('測試');
+  });
+
+  it('同場次刷新依新名單與狀態重算，切場與重進只重設新增條件及原有排序',async()=>{
+    const first=person('1','A1','檢查中',{name:'要查詢甲'});
+    const second=person('2','A2','已完成',{name:'要查詢乙'});
+    const third=person('3','A3','已叫號',{name:'要查詢丙'});
+    await render([first,second]);await selectGroup('A');await selectSort('queue');
+    await search('要查詢');await filterStatus('已報到未完成');expect(names()).toEqual(['要查詢甲']);
+    await render([{...first,status:'已完成'},second,third],{...session});
+    expect(names()).toEqual(['要查詢丙']);expect(container.textContent).toContain('3 人・已報到 3 人');
+    expect(searchInput().value).toBe('要查詢');expect(statusSelect().value).toBe('已報到未完成');
+    const next={...session,id:'next-session'};
+    const nextRows=[person('new-a','A1','已完成',{sessionId:next.id}),person('new-b','B1','檢查中',{sessionId:next.id,groupCode:'B'})];
+    await render(nextRows,next);
+    expect(names()).toEqual(['new-a']);assertSort('priority','ascending');
+    expect(searchInput().value).toBe('');expect(statusSelect().value).toBe('全部');
+    await search('無符合');await filterStatus('已報到未完成');
+    await act(async()=>{root.unmount();});root=createRoot(container);
+    await render(nextRows,next);
+    expect(names()).toEqual(['new-b','new-a']);
+    expect(searchInput().value).toBe('');expect(statusSelect().value).toBe('全部');
   });
 
   it('標準模式全部 + 報到號碼使用自然號碼順序與組別順序',async()=>{

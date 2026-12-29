@@ -2,13 +2,14 @@ import {act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {UltrasoundConsole} from '../features/console/Console';
-import {callParticipant,cancelPromotedParticipant,promoteWaitingParticipant} from '../features/console/service';
+import {callParticipant,cancelPromotedParticipant,promoteWaitingParticipant,updateWaitingStatus} from '../features/console/service';
+import {enqueueAdditionalExamination} from '../features/examination/service';
 import {getStandardWaitingQueue} from '../features/workflow/service';
 import type {Participant,Session} from '../types';
 
 vi.mock('../features/workflow/service',()=>({getStandardWaitingQueue:vi.fn()}));
 vi.mock('../features/console/service',()=>({callParticipant:vi.fn(),updateWaitingStatus:vi.fn(),promoteWaitingParticipant:vi.fn(),cancelPromotedParticipant:vi.fn()}));
-vi.mock('../features/examination/service',async original=>({...await original<typeof import('../features/examination/service')>(),listExaminations:vi.fn(async()=>[])}));
+vi.mock('../features/examination/service',async original=>({...await original<typeof import('../features/examination/service')>(),listExaminations:vi.fn(async()=>[]),enqueueAdditionalExamination:vi.fn()}));
 vi.mock('../features/room/useRoomStates',()=>({useRoomStates:()=>({rooms:[],loading:false,error:'',refresh:vi.fn(async()=>{})})}));
 vi.mock('../features/sync/realtime',()=>({subscribeExaminations:()=>()=>{}}));
 
@@ -20,11 +21,19 @@ let root:Root;let container:HTMLDivElement;let changed:ReturnType<typeof vi.fn>;
 const defaultRows=()=>[1,2,3,4,5].map(id=>person(String(id)));
 const defaultRanks=()=>new Map([['1',1],['2',2],['3',3],['4',4],['5',5]]);
 function deferred<T>(){let resolve!:(value:T)=>void;let reject!:(error:unknown)=>void;const promise=new Promise<T>((accept,deny)=>{resolve=accept;reject=deny;});return{promise,resolve,reject};}
-async function render(rows=defaultRows(),current:Session|null=session){await act(async()=>{root.render(<UltrasoundConsole current={current} participants={rows} onChanged={changed} onError={errors}/>);});}
+async function render(rows=defaultRows(),current:Session|null=session,canRoom=false){await act(async()=>{root.render(<UltrasoundConsole current={current} participants={rows} onChanged={changed} onError={errors} canRoom={canRoom}/>);});}
 function names(){return Array.from(container.querySelectorAll('tbody tr b')).map(node=>node.textContent);}
-function row(id:string){const result=Array.from(container.querySelectorAll('tbody tr')).find(element=>element.querySelector('b')?.textContent===id);if(!result)throw new Error(`missing row ${id}`);return result;}
+function row(id:string){const result=Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).find(element=>element.querySelector('b')?.textContent===id);if(!result)throw new Error(`missing row ${id}`);return result;}
 function button(label:string,scope:ParentNode=container){return Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(element=>element.textContent===label);}
 async function click(label:string,scope:ParentNode=container){const target=button(label,scope);if(!target)throw new Error(`missing button ${label}`);await act(async()=>{target.click();});}
+async function search(value:string){
+  const input=container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const setValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!;
+  await act(async()=>{setValue.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));});
+}
+async function changeSelect(select:HTMLSelectElement,value:string){
+  await act(async()=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));});
+}
 async function settle(){await act(async()=>{await vi.advanceTimersByTimeAsync(125);});}
 
 describe('標準控制台提早安排與共用伺服器順位',()=>{
@@ -32,6 +41,8 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
     actEnvironment.IS_REACT_ACT_ENVIRONMENT=true;vi.useFakeTimers();
     queue.mockReset().mockResolvedValue(defaultRanks());
     vi.mocked(promoteWaitingParticipant).mockReset().mockResolvedValue(undefined);vi.mocked(cancelPromotedParticipant).mockReset().mockResolvedValue(undefined);vi.mocked(callParticipant).mockReset().mockResolvedValue(undefined);
+    vi.mocked(updateWaitingStatus).mockReset().mockResolvedValue(undefined);
+    vi.mocked(enqueueAdditionalExamination).mockReset().mockResolvedValue({id:'exam-2',participantId:'2',roundNo:2,roomId:null,startedAt:null,completedAt:null,durationSeconds:null,selectedItems:['腹部超音波'],actualItems:[],itemCount:0,status:'waiting'});
     changed=vi.fn(async()=>{});errors=vi.fn();container=document.createElement('div');document.body.append(container);root=createRoot(container);
   });
   afterEach(async()=>{await act(async()=>{root.unmount();});container.remove();vi.useRealTimers();vi.restoreAllMocks();actEnvironment.IS_REACT_ACT_ENVIRONMENT=false;});
@@ -46,6 +57,66 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
   it('分組篩選仍使用全場順位，第A組唯一一人仍可位於全場第4',async()=>{
     const rows=defaultRows().map(item=>({...item,groupCode:item.id==='4'?'A' as const:'B' as const}));
     await render(rows);await click('A');expect(names()).toEqual(['4']);expect(button('提早安排',row('4'))).toBeDefined();expect(queue).toHaveBeenCalledTimes(1);
+  });
+
+  it('搜尋只顯示一人時仍沿用全場順位及原叫號、提早安排、取消與狀態操作',async()=>{
+    const rows=defaultRows();
+    await render(rows);
+    await changeSelect(container.querySelector<HTMLSelectElement>('[aria-label="狀態篩選"]')!,'已報到未完成');
+    await search('A1');expect(names()).toEqual(['1']);expect(button('提早安排',row('1'))).toBeUndefined();
+    await search('A4');expect(names()).toEqual(['4']);expect(row('4').cells[1].textContent).toBe('A4');
+    expect(queue).toHaveBeenCalledExactlyOnceWith(session.id);
+    await click('提早安排',row('4'));
+    expect(promoteWaitingParticipant).toHaveBeenCalledExactlyOnceWith('4');
+    await render(rows.map(person=>person.id==='4'?{...person,promotedAt:'2026-10-16T01:00:00Z'}:person));
+    await settle();
+    expect(names()).toEqual(['4']);
+    await click('取消提早安排',row('4'));
+    expect(cancelPromotedParticipant).toHaveBeenCalledExactlyOnceWith('4');
+    await click('叫號',row('4'));
+    expect(callParticipant).toHaveBeenCalledExactlyOnceWith('4');
+    await changeSelect(row('4').querySelector('select')!,'心電圖');
+    expect(updateWaitingStatus).toHaveBeenCalledExactlyOnceWith('4','心電圖');
+    expect(changed).toHaveBeenCalledTimes(4);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('追加確認開啟後，搜尋和狀態改變只隱藏列，仍提交同一人及原項目',async()=>{
+    await render([person('1',{status:'已完成'}),person('2',{status:'已完成'})],session,true);
+    await changeSelect(container.querySelector<HTMLSelectElement>('[aria-label="狀態篩選"]')!,'已完成');
+    await search('A2');expect(names()).toEqual(['2']);
+    await click('追加檢查',row('2'));
+    const dialog=container.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('2｜A2');
+    await search('A1');
+    await changeSelect(container.querySelector<HTMLSelectElement>('[aria-label="狀態篩選"]')!,'已報到未完成');
+    expect(names()).toEqual([]);
+    expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+    await click('加入等候',dialog);
+    expect(enqueueAdditionalExamination).toHaveBeenCalledExactlyOnceWith('2',['腹部超音波']);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('搜尋及狀態不能揭露未確認順位，失敗可重試並保留顯示條件',async()=>{
+    const pending=deferred<ReadonlyMap<string,number>>();queue.mockReturnValueOnce(pending.promise);
+    const rows=[...defaultRows(),person('examining',{status:'檢查中',checkinNo:'A8'})];
+    await render(rows);
+    await search('A4');
+    await changeSelect(container.querySelector<HTMLSelectElement>('[aria-label="狀態篩選"]')!,'已報到未完成');
+    expect(names()).toEqual([]);
+    expect(container.textContent).toContain('候檢順位讀取中');
+    expect(container.textContent).toContain('顯示 0／1 人（目前可顯示）');
+    expect(container.textContent).not.toContain('查無符合條件');
+    await act(async()=>pending.reject(new Error('network')));
+    expect(names()).toEqual([]);
+    expect(container.textContent).toContain('目前無法確認候檢順序，請重試');
+    expect(container.textContent).not.toContain('此分組尚無今日受檢者');
+    await click('重試');
+    expect(names()).toEqual(['4']);
+    expect(container.textContent).toContain('顯示 1／6 人');
+    expect(button('提早安排',row('4'))).toBeDefined();
+    expect(queue).toHaveBeenCalledTimes(2);
   });
 
   it('提早安排僅傳participant ID，成功後更新名單並重新取得伺服器順位',async()=>{
