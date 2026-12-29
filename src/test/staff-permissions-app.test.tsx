@@ -60,6 +60,8 @@ vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:remote.do
 vi.mock('../lib/time',async original=>({...await original<typeof import('../lib/time')>(),taiwanToday:()=>'2026-10-07'}));
 
 import App from '../App';
+import {clearSessionSchedule,deleteSession} from '../features/sessions/management';
+import {clearPreparedSchedule} from '../features/roster/db';
 
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
 const staff=(patch:Partial<StaffPermissions>={}):StaffPermissions=>({
@@ -404,6 +406,25 @@ describe('App 帳號頁面權限、資料載入與同步',()=>{
     await act(async()=>{pending.resolve([session()]);});
     expect(container.textContent).toContain('工作人員登入');expect(activePage(container)).toBeNull();
     expect(remote.listParticipants).not.toHaveBeenCalled();expect(remote.subscribeParticipants).not.toHaveBeenCalled();expect(remote.channels.size).toBe(0);
+  });
+
+  it('確認文字填寫後撤銷報到站權限，舊確認失效且不執行雲端或本機清除',async()=>{
+    const container=await mount();
+    await click(container,'場次管理');
+    await click(container,'清除排程或刪除場次');
+    const dialog=container.querySelector<HTMLElement>('[role="dialog"]')!;
+    await click(dialog,'清除今日排程');
+    await input(dialog.querySelector('input')!,'清除排程');
+    const oldSubmit=Array.from(dialog.querySelectorAll('button')).find(button=>button.textContent==='確認清除')!;
+    expect(oldSubmit.disabled).toBe(false);
+    remote.permissions.set('staff-1',staff({canRegistration:false}));
+    await emitPermissions();
+    expect(activePage(container)).toBe('console');
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await act(async()=>oldSubmit.click());
+    expect(clearSessionSchedule).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
   });
 
   it.each(['console','none'])('報到匯出名單仍讀取中時撤銷 registration → %s，不下載延遲回覆的資料',async target=>{

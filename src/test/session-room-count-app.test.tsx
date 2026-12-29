@@ -1,5 +1,6 @@
 import {act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
+import Dexie from 'dexie';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Participant,Session,WorkflowMode} from '../types';
 
@@ -99,6 +100,22 @@ async function manage(container:HTMLElement){await click(container,'場次管理
 async function settleRefresh(){await act(async()=>{await new Promise(resolve=>setTimeout(resolve,110));});}
 async function broadcast(){await act(async()=>{for(const listener of remote.listeners)listener();});await settleRefresh();}
 function currentCount(container:HTMLElement){return container.querySelector('[data-current-room-count]')?.getAttribute('data-current-room-count');}
+const cleanupActions=[
+  {action:'clear',mode:'standard',label:'清除今日排程',phrase:'清除排程',confirm:'確認清除'},
+  {action:'clear',mode:'simple',label:'清除本場次報到資料',phrase:'清除報到資料',confirm:'確認清除'},
+  {action:'delete',mode:'standard',label:'刪除整個場次',phrase:'刪除場次',confirm:'確認刪除'},
+  {action:'delete',mode:'simple',label:'刪除整個場次',phrase:'刪除場次',confirm:'確認刪除'},
+] as const;
+
+async function openCleanup(container:HTMLElement,mode:WorkflowMode){
+  await manage(container);
+  await click(container,mode==='simple'?'清除資料或刪除場次':'清除排程或刪除場次');
+  return container.querySelector<HTMLElement>('[aria-label="管理場次"]')!;
+}
+
+function getStat(container:HTMLElement,label:string){
+  return Array.from(container.querySelectorAll('dt')).find(value=>value.textContent===label)?.nextElementSibling?.textContent;
+}
 
 describe('App 場次診間數量建立及跨裝置同步',()=>{
   beforeEach(()=>{
@@ -110,6 +127,9 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     remote.onAuthStateChange.mockReturnValue({data:{subscription:{unsubscribe:remote.unsubscribeAuth}}});
     remote.listSessions.mockImplementation(async()=>remote.sessions.map(value=>({...value})));
     remote.listParticipants.mockResolvedValue([]);
+    vi.mocked(clearPreparedSchedule).mockReset().mockResolvedValue(0);
+    vi.mocked(clearSessionSchedule).mockReset().mockResolvedValue(undefined);
+    vi.mocked(deleteSession).mockReset().mockResolvedValue(undefined);
     remote.subscribeParticipants.mockReturnValue(()=>undefined);
     remote.subscribeSessions.mockImplementation((listener:()=>void)=>{
       remote.listeners.add(listener);
@@ -434,6 +454,170 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await click(dialog,confirm);
     expect(deleting?deleteSession:clearSessionSchedule).toHaveBeenCalledExactlyOnceWith('past');
     expect(deleting?clearSessionSchedule:deleteSession).not.toHaveBeenCalled();
+  });
+
+  it.each(cleanupActions)('$mode $action 保留確認流程，顯示範圍與匯出提醒，未完成者只提示',async({action,mode,label,phrase,confirm})=>{
+    const source=session({companyName:'原場次測試公司',workflowMode:mode});
+    const next=session({id:'session-b',companyName:'另一測試公司'});
+    remote.sessions=[source,next];
+    localStorage.setItem('itri-current-session',source.id);
+    const people:Participant['status'][]=mode==='standard'?['未報到','等候中','檢查中','已完成']:['等候中','檢查中','已完成'];
+    remote.listParticipants.mockResolvedValue(people.map((status,i)=>({...participant(source.id),id:String(i),status})));
+    vi.mocked(deleteSession).mockImplementation(async()=>{remote.sessions=[next];});
+    const cloud=action==='delete'?deleteSession:clearSessionSchedule;
+    const container=await mount();
+    const dialog=await openCleanup(container,mode);
+    const details=container.querySelector<HTMLElement>('[aria-label="當前選取場次"]')!;
+    for(const scope of [dialog,details]){
+      expect(getStat(scope,'已報到未完成')).toBe('2 人');
+      expect(getStat(scope,'檢查中')).toBe('1 人');
+    }
+    expect(getStat(dialog,'未報到')).toBe(mode==='simple'?undefined:'1 人');
+    await click(dialog,label);
+    expect(dialog.textContent).toContain('公司：原場次測試公司');
+    expect(dialog.textContent).toContain('日期：2026-10-07');
+    expect(dialog.textContent).toContain(action==='delete'?'刪除本場次及相關雲端作業資料':'場次設定仍保留，可繼續使用');
+    expect(dialog.textContent).toContain('目前瀏覽器的本場次整理排程及上傳狀態');
+    expect(dialog.textContent).toContain('公司本機大名單、歷年超音波資料、其他場次與已下載的 Excel 均保留');
+    expect(dialog.textContent).toContain('如需保留本場次報到及超音波檢查紀錄，請先完成 Excel 匯出。');
+    expect(dialog.textContent).toContain('目前仍有 2 位已報到受檢者尚未完成檢查，其中 1 位正在檢查中');
+    await input(dialog.querySelector('input')!,'錯誤文字');
+    await click(dialog,confirm);
+    await click(dialog,'取消');
+    expect(cloud).not.toHaveBeenCalled();
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
+    await click(dialog,label);
+    expect(dialog.querySelector('input')?.value).toBe('');
+    expect(button(dialog,confirm).disabled).toBe(true);
+    await input(dialog.querySelector('input')!,phrase);
+    await click(dialog,confirm);
+    expect(cloud).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(clearPreparedSchedule).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(vi.mocked(cloud).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(clearPreparedSchedule).mock.invocationCallOrder[0]);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain(action==='delete'?'場次及其雲端作業資料已刪除':'相關作業資料已清除；場次與公司大名單仍保留');
+    expect(localStorage.getItem('itri-current-session')).toBe(action==='delete'?next.id:source.id);
+  });
+
+  it.each(['切換','遠端移除'] as const)('首次送出前%s來源，舊確認失效且不顯示後續場次的統計',async change=>{
+    const source=session({companyName:'原場次測試公司'});
+    const next=session({id:'session-b',companyName:'另一測試公司'});
+    remote.sessions=[source,next];
+    localStorage.setItem('itri-current-session',source.id);
+    remote.listParticipants.mockImplementation(async(id:string)=>id===next.id?[{...participant(next.id),status:'檢查中'}]:[]);
+    const container=await mount();
+    const dialog=await openCleanup(container,'standard');
+    await click(dialog,'清除今日排程');
+    await input(dialog.querySelector('input')!,'清除排程');
+    const oldSubmit=button(dialog,'確認清除');
+    if(change==='切換')await select(container,next.id);
+    else{remote.sessions=[next];await broadcast();}
+    expect(getStat(dialog,'公司名稱')).toBe(source.companyName);
+    expect(getStat(dialog,'檢查中')).toBe('尚未確認');
+    expect(dialog.textContent).toContain('請關閉視窗，再開啟要管理的場次');
+    await act(async()=>oldSubmit.click());
+    if(change==='切換'){
+      await select(container,source.id);
+      expect(dialog.textContent).toContain('請關閉視窗，再開啟要管理的場次');
+      expect(dialog.querySelector('input')).toBeNull();
+    }
+    expect(clearSessionSchedule).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
+  });
+
+  it('同步讀取尚未完成或失敗時不宣稱零人，仍保留原確認條件',async()=>{
+    let failRead!:(error:Error)=>void;
+    remote.listParticipants.mockImplementation(()=>new Promise<Participant[]>((_resolve,reject)=>{failRead=reject;}));
+    const container=await mount();
+    const dialog=await openCleanup(container,'standard');
+    expect(getStat(dialog,'已報到未完成')).toBe('尚未確認');
+    await click(dialog,'清除今日排程');
+    await act(async()=>failRead(new Error('測試讀取失敗')));
+    expect(getStat(dialog,'檢查中')).toBe('尚未確認');
+    expect(dialog.textContent).toContain('尚未確認此場次的最新人數');
+    expect(dialog.textContent).not.toContain('0 人');
+    await input(dialog.querySelector('input')!,'清除排程');
+    expect(button(dialog,'確認清除').disabled).toBe(false);
+  });
+
+  it.each([
+    {action:'clear',next:true,label:'清除今日排程',phrase:'清除排程',confirm:'確認清除'},
+    {action:'delete',next:true,label:'刪除整個場次',phrase:'刪除場次',confirm:'確認刪除'},
+    {action:'delete',next:false,label:'刪除整個場次',phrase:'刪除場次',confirm:'確認刪除'},
+  ] as const)('$action 雲端請求中來源移除（另有場次 $next），本機失敗後只重試原 UUID',async({action,next,label,phrase,confirm})=>{
+    let finishCloud!:()=>void;
+    let finishLocal!:(count:number)=>void;
+    const cloud=vi.mocked(action==='delete'?deleteSession:clearSessionSchedule);
+    const opposite=action==='delete'?clearSessionSchedule:deleteSession;
+    cloud.mockImplementation(()=>new Promise<void>(resolve=>{finishCloud=resolve;}));
+    vi.mocked(clearPreparedSchedule).mockRejectedValueOnce(new Error('測試本機交易失敗'))
+      .mockRejectedValueOnce(new Error('測試重試失敗'))
+      .mockImplementationOnce(()=>new Dexie.Promise<number>(resolve=>{finishLocal=resolve;}));
+    const container=await mount();
+    const dialog=await openCleanup(container,'standard');
+    await click(dialog,label);
+    expect(getStat(dialog,'檢查中')).toBe('0 人');
+    expect(dialog.textContent).not.toContain('尚未完成檢查');
+    await input(dialog.querySelector('input')!,phrase);
+    const submit=button(dialog,confirm);
+    await act(async()=>{submit.click();submit.click();});
+    expect(cloud).toHaveBeenCalledExactlyOnceWith('session-a');
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
+    remote.sessions=next?[session({id:'session-b',companyName:'另一測試公司'})]:[];
+    await broadcast();
+    expect(next?selectedRow(container).value:sessionRows(container).length).toBe(next?'session-b':0);
+    expect(getStat(dialog,'公司名稱')).toBe('ITRI');
+    await act(async()=>finishCloud());
+    expect(dialog.textContent).toContain('雲端已完成，但目前裝置的本機排程資料清除失敗');
+    expect(clearPreparedSchedule).toHaveBeenCalledExactlyOnceWith('session-a');
+    expect(container.textContent).not.toContain('公司大名單未受影響');
+    expect(dialog.querySelector('input')).toBeNull();
+    await click(dialog,'重試本機清除');
+    expect(dialog.textContent).toContain('測試重試失敗');
+    expect(cloud).toHaveBeenCalledOnce();
+    const retry=button(dialog,'重試本機清除');
+    await act(async()=>{retry.click();retry.click();});
+    expect(vi.mocked(clearPreparedSchedule).mock.calls).toEqual([['session-a'],['session-a'],['session-a']]);
+    await act(async()=>finishLocal(0));
+    expect(cloud).toHaveBeenCalledOnce();
+    expect(opposite).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain(action==='delete'?'場次及其雲端作業資料已刪除':'今日排程與相關作業資料已清除');
+    expect(localStorage.getItem('itri-current-session')).toBe(next?'session-b':action==='delete'?null:'session-a');
+  });
+
+  it('雲端失敗時不清除本機，後續成功但同步失敗時據實提示',async()=>{
+    vi.mocked(clearSessionSchedule).mockRejectedValueOnce(new Error('測試雲端失敗'));
+    const container=await mount();
+    const dialog=await openCleanup(container,'standard');
+    await click(dialog,'清除今日排程');
+    await input(dialog.querySelector('input')!,'清除排程');
+    await click(dialog,'確認清除');
+    expect(dialog.textContent).toContain('雲端操作失敗，未變更本機資料');
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
+    remote.listSessions.mockRejectedValueOnce(new Error('測試刷新失敗'));
+    await click(dialog,'確認清除');
+    expect(container.textContent).toContain('今日排程與相關作業資料已清除');
+    expect(container.textContent).toContain('畫面同步失敗，請重新整理');
+    expect(container.textContent).not.toContain('雲端操作失敗');
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(clearSessionSchedule).toHaveBeenCalledTimes(2);
+    expect(clearPreparedSchedule).toHaveBeenCalledExactlyOnceWith('session-a');
+  });
+
+  it.each(['關閉視窗','切換工作站'])('%s 離開本機重試時提示尚未清除，不宣告完整成功',async exit=>{
+    vi.mocked(clearPreparedSchedule).mockRejectedValueOnce(new Error('測試本機交易失敗'));
+    const container=await mount();
+    const dialog=await openCleanup(container,'standard');
+    await click(dialog,'清除今日排程');
+    await input(dialog.querySelector('input')!,'清除排程');
+    await click(dialog,'確認清除');
+    if(exit==='關閉視窗')await act(async()=>dialog.querySelector<HTMLButtonElement>('[aria-label="關閉"]')!.click());
+    else await click(container,'超音波控制台');
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain('ITRI（2026-10-07）雲端操作已完成，此瀏覽器的本機排程資料尚未清除');
+    expect(container.textContent).not.toContain('今日排程與相關作業資料已清除');
   });
 
   it('儲存編輯後重新載入場次，報到站取得已儲存數量',async()=>{

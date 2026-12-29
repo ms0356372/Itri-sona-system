@@ -7,5 +7,10 @@ describe('identity matching',()=>{it('6 looks up local history by employee numbe
 it('14 calculates separate start/completion duration',()=>expect(elapsedSeconds('2026-01-01T00:20:00Z','2026-01-01T00:29:00Z')).toBe(540));
 it('15 counts one completed examination only once',()=>{const e:Examination={id:'e',participantId:'p',roundNo:1,roomId:'1',startedAt:'x',completedAt:'y',durationSeconds:60,selectedItems:['腹部超音波','甲狀腺超音波'],actualItems:['腹部超音波','甲狀腺超音波'],itemCount:2,status:'completed'};expect(calculateStats([e])).toMatchObject({people:1,totalItems:2})});
 it('17 aggregates multiple rooms deterministically',()=>{const make=(id:string,roomId:string):Examination=>({id,participantId:id,roundNo:1,roomId,startedAt:'x',completedAt:'y',durationSeconds:60,selectedItems:['腹部超音波'],actualItems:['腹部超音波'],itemCount:1,status:'completed'});expect(calculateStats([make('1','A'),make('2','B')]).people).toBe(2)});
-it('20 creates an accurate cleanup preview',()=>expect(cleanupSummary([participant(),participant({id:'p2',status:'已完成'})])).toEqual({total:2,checkedIn:2,completed:1,incomplete:1}));
+it('20 creates an accurate cleanup preview',()=>expect(cleanupSummary([participant(),participant({id:'p2',status:'已完成'})])).toEqual({total:2,checkedIn:2,completed:1,incomplete:1,checkedInIncomplete:1,inProgress:0}));
+it('counts only checked-in statuses in the unfinished total, including active examinations',()=>{
+  expect(cleanupSummary([])).toEqual({total:0,checkedIn:0,completed:0,incomplete:0,checkedInIncomplete:0,inProgress:0});
+  const statuses:Participant['status'][]=['未報到','等候中','已叫號','上廁所','心電圖','先做其他','檢查中','已完成'];
+  expect(cleanupSummary(statuses.map(status=>participant({status})))).toEqual({total:8,checkedIn:7,completed:1,incomplete:7,checkedInIncomplete:6,inProgress:1});
+});
 it('multiple rounds count unique participants',()=>{const make=(id:string,roundNo:number):Examination=>({id:`${id}-${roundNo}`,participantId:id,roundNo,roomId:'1',startedAt:'x',completedAt:'y',durationSeconds:60,selectedItems:['腹部超音波'],actualItems:['腹部超音波'],itemCount:1,status:'completed'});expect(calculateStats([make('p',1),make('p',2)])).toMatchObject({people:1,totalItems:2})});
