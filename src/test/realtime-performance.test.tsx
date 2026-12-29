@@ -136,6 +136,33 @@ describe('App → Console Realtime request counters',()=>{
     expect(container.querySelector('tbody')?.textContent).toContain('已叫號');
   });
 
+  it('搜尋和狀態不新增遠端讀取，Realtime 依原場次更新顯示並在切場時重設',async()=>{
+    await mount();
+    const channels=new Set(remote.channels);
+    const search=container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const status=container.querySelector<HTMLSelectElement>('[aria-label="狀態篩選"]')!;
+    const setValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!;
+    await act(async()=>{
+      setValue.call(search,'counter-a');search.dispatchEvent(new Event('input',{bubbles:true}));
+      status.value='已報到未完成';status.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    expect(counters()).toEqual(noQueries);
+    expect(remote.channels).toEqual(channels);
+    const added=person('counter-a',{id:'new-person',name:'counter-a 新報到',checkinNo:'A2'});
+    remote.participants.set('counter-a',[person('counter-a',{status:'已完成'}),added]);
+    await emit('participants',payload({id:'counter-a-person',session_id:'counter-a',status:'已完成'}));
+    await emit('participants',{eventType:'INSERT',new:{id:added.id,session_id:added.sessionId},old:{}});
+    await settle();await settle();
+    expect(Array.from(container.querySelectorAll('tbody b'),name=>name.textContent)).toEqual([added.name]);
+    expect(container.textContent).toContain('2 人・已報到 2 人');
+    expect(search.value).toBe('counter-a');expect(status.value).toBe('已報到未完成');
+    expect(counters()).toEqual({...noQueries,participants:1,examinations:1});
+    expect(remote.listExaminations).toHaveBeenCalledExactlyOnceWith(['counter-a-person',added.id]);
+    await chooseSession('counter-b');
+    expect(Array.from(container.querySelectorAll('tbody b'),name=>name.textContent)).toEqual(['counter-b受檢者']);
+    expect(search.value).toBe('');expect(status.value).toBe('全部');
+  });
+
   it('three participant events in one short transaction burst coalesce into one roster query',async()=>{
     await mount();
     await emit('participants',payload({id:'counter-a-person',session_id:'counter-a',status:'等候中'}));
