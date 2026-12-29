@@ -1,7 +1,7 @@
 import {act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import type {Participant,Session} from '../types';
+import type {Participant,Session,WorkflowMode} from '../types';
 
 const remote=vi.hoisted(()=>({
   permissions:{userId:'staff-1',loginEmail:'staff@example.test',displayName:'',canRegistration:true,canConsole:true,canRoom:true,isActive:true},
@@ -44,6 +44,8 @@ vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:vi.fn(),d
 
 import App from '../App';
 import {taiwanToday} from '../lib/time';
+import {listExaminations} from '../features/examination/service';
+import {clearPreparedSchedule} from '../features/roster/db';
 import {clearSessionSchedule,deleteSession} from '../features/sessions/management';
 
 const TEST_TODAY='2026-10-07';
@@ -74,6 +76,16 @@ function creation(container:HTMLElement){
   return heading.parentElement;
 }
 function countInput(container:HTMLElement){return creation(container).querySelector<HTMLInputElement>('input[type="number"]')!;}
+function creationFields(container:HTMLElement){
+  const card=creation(container);
+  return {
+    company:card.querySelector<HTMLInputElement>('input:not([type])')!,
+    date:card.querySelector<HTMLInputElement>('input[type="date"]')!,
+    roomCount:countInput(container),
+    standard:card.querySelector<HTMLInputElement>('input[value="standard"]')!,
+    simple:card.querySelector<HTMLInputElement>('input[value="simple"]')!,
+  };
+}
 function sessionRows(container:HTMLElement){
   return Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="場次列表"] button'));
 }
@@ -103,8 +115,8 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
       remote.listeners.add(listener);
       return()=>{remote.listeners.delete(listener);remote.unsubscribeSessions();};
     });
-    remote.createSession.mockImplementation(async(companyName:string,sessionDate:string,_userId:string,roomCount:number)=>{
-      const value=session({id:'created-session',companyName,sessionDate,roomCount});
+    remote.createSession.mockImplementation(async(companyName:string,sessionDate:string,_userId:string,roomCount:number,workflowMode:WorkflowMode)=>{
+      const value=session({id:'created-session',companyName,sessionDate,roomCount,workflowMode});
       remote.sessions.push(value);return {...value};
     });
     remote.updateSessionRoomCount.mockImplementation(async(id:string,roomCount:number)=>{
@@ -260,6 +272,143 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     await click(container,'未來場次（1）');
     expect(container.querySelector('[aria-label="當前選取場次"]')).toBeNull();
     expect(remote.listParticipants).toHaveBeenCalledTimes(2);
+  });
+
+  it('複製篩選外已完成檢查的標準場次只填表，選好日期後建立並選取獨立空白場次',async()=>{
+    const source=session({id:'source',companyName:'晨光測試公司',sessionDate:'2026-10-06',workflowMode:'standard',roomCount:6,status:'closing'});
+    const examined:Participant={...participant(source.id),status:'已完成',checkinNo:'A1',checkedInAt:'2026-10-06T00:00:00Z'};
+    remote.sessions=[session({companyName:'篩選結果公司',workflowMode:'simple'}),source];
+    remote.listParticipants.mockImplementation(async(id:string)=>id===source.id?[examined]:[]);
+    localStorage.setItem('itri-current-session',source.id);
+    const container=await mount();
+    expect(container.textContent).toContain(examined.name);
+    await manage(container);
+    expect(sessionRows(container).map(row=>row.value)).toEqual(['session-a']);
+    expect(container.textContent).toContain('目前場次不在篩選結果');
+
+    const fields=creationFields(container);
+    expect(fields.date.value).toBe(TEST_TODAY);
+    const writeStorage=vi.spyOn(Storage.prototype,'setItem');
+    try{
+      await click(container,'複製場次');
+      expect(writeStorage).not.toHaveBeenCalled();
+    }finally{writeStorage.mockRestore();}
+    expect(fields.company.value).toBe(source.companyName);
+    expect(fields.standard.checked).toBe(true);
+    expect(fields.roomCount.value).toBe('6');
+    expect(fields.date.value).toBe('');
+    expect(document.activeElement).toBe(fields.date);
+    expect(button(container,'建立場次').disabled).toBe(true);
+    await click(container,'建立場次');
+    expect(remote.createSession).not.toHaveBeenCalled();
+    expect(remote.listSessions).toHaveBeenCalledOnce();
+    expect(remote.listParticipants).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(remote.subscribeParticipants).toHaveBeenCalledTimes(1);
+    expect(remote.updateSessionRoomCount).not.toHaveBeenCalled();
+    expect(listExaminations).not.toHaveBeenCalled();
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
+    expect(localStorage.getItem('itri-current-session')).toBe(source.id);
+    expect(container.querySelector('[aria-label="當前選取場次"]')?.textContent).toContain(source.sessionDate);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    const newDate='2026-10-20';
+    await input(fields.date,newDate);
+    await click(container,'建立場次');
+    expect(remote.createSession).toHaveBeenCalledExactlyOnceWith(source.companyName,newDate,'staff-1',6,'standard');
+    expect(remote.listSessions).toHaveBeenCalledTimes(2);
+    expect(remote.listParticipants.mock.calls).toEqual([[source.id],['created-session']]);
+    expect(localStorage.getItem('itri-current-session')).toBe('created-session');
+    expect(container.textContent).toContain('場次建立成功。');
+    expect(fields.company.value).toBe('');
+    expect(fields.roomCount.value).toBe('4');
+    expect(fields.standard.checked).toBe(true);
+    await click(container,'返回報到站');
+    expect(container.querySelector('[data-checkin-session="created-session"]')?.getAttribute('data-participant-count')).toBe('0');
+    expect(container.textContent).not.toContain(examined.name);
+
+    expect(remote.sessions.find(value=>value.id===source.id)).toEqual(source);
+    await manage(container);
+    await click(container,'過去場次（1）');
+    await select(container,source.id);
+    await click(container,'返回報到站');
+    expect(container.querySelector('[data-checkin-session="source"]')?.getAttribute('data-participant-count')).toBe('1');
+    expect(container.textContent).toContain(examined.name);
+  });
+
+  it.each([
+    {mode:'simple',roomCount:2,expectedMode:'simple',expectedRoomCount:'2'},
+    {mode:undefined,roomCount:null,expectedMode:'standard',expectedRoomCount:'4'},
+  ] as const)('複製場次模式 $mode 與診間數 $roomCount 時沿用既有預設',async({mode,roomCount,expectedMode,expectedRoomCount})=>{
+    remote.sessions=[session({workflowMode:mode,roomCount})];
+    const container=await mount();await manage(container);
+    const fields=creationFields(container);
+    await act(async()=>{(expectedMode==='simple'?fields.standard:fields.simple).click();});
+    await input(fields.roomCount,'8');
+    await click(container,'複製場次');
+    expect(fields.company.value).toBe('ITRI');
+    expect(fields[expectedMode].checked).toBe(true);
+    expect(fields.roomCount.value).toBe(expectedRoomCount);
+    expect(fields.date.value).toBe('');
+    expect(remote.createSession).not.toHaveBeenCalled();
+  });
+
+  it('未選場次時沒有複製入口，複製後可改用表單值，建立中不可再複製或送出',async()=>{
+    const source=session({workflowMode:'simple',roomCount:2});
+    remote.sessions=[source,session({id:'another',companyName:'另一家測試公司'})];
+    let finishCreation!:(value:Session)=>void;
+    remote.createSession.mockImplementation(()=>new Promise<Session>(resolve=>{finishCreation=resolve;}));
+    const container=await mount();await manage(container);
+    expect(container.querySelector('[aria-label="當前選取場次"]')).toBeNull();
+    expect(container.textContent).not.toContain('複製場次');
+    await select(container,source.id);
+    await click(container,'複製場次');
+
+    const fields=creationFields(container);
+    await input(fields.company,'另一家測試公司');
+    await input(fields.date,'2026-10-21');
+    await input(fields.roomCount,'7');
+    await act(async()=>fields.standard.click());
+    await click(container,'建立場次');
+    expect(button(container,'複製場次').disabled).toBe(true);
+    expect(button(container,'建立場次').disabled).toBe(true);
+    await click(container,'複製場次');
+    await click(container,'建立場次');
+    expect(fields.company.value).toBe('另一家測試公司');
+    expect(fields.date.value).toBe('2026-10-21');
+    expect(remote.createSession).toHaveBeenCalledExactlyOnceWith('另一家測試公司','2026-10-21','staff-1',7,'standard');
+
+    const created=session({id:'created-session',companyName:'另一家測試公司',sessionDate:'2026-10-21',roomCount:7,workflowMode:'standard'});
+    remote.sessions.push(created);
+    await act(async()=>finishCreation(created));
+    expect(button(container,'複製場次').disabled).toBe(false);
+    expect(remote.listParticipants).toHaveBeenLastCalledWith(created.id);
+  });
+
+  it.each([
+    ['同一公司與日期的場次已存在，請從既有場次選擇。','同一公司與日期的場次已存在，請從既有場次選擇。',TEST_TODAY],
+    ['Failed to fetch','無法連線至雲端，請檢查網路後重試。','2026-10-08'],
+  ])('複製後遇到 %s 時維持原場次及已填表單',async(error,message,date)=>{
+    const source=session({workflowMode:'simple',roomCount:2});
+    remote.sessions=[source];
+    remote.createSession.mockRejectedValueOnce(new Error(error));
+    const container=await mount();await manage(container);
+    await click(container,'複製場次');
+    const fields=creationFields(container);
+    await input(fields.date,date);
+    await click(container,'建立場次');
+    expect(remote.createSession).toHaveBeenCalledExactlyOnceWith(source.companyName,date,'staff-1',2,'simple');
+    expect(container.textContent).toContain(message);
+    expect(container.textContent).not.toContain('場次建立成功。');
+    expect(selectedRow(container).value).toBe(source.id);
+    expect(remote.sessions).toEqual([source]);
+    expect(remote.listSessions).toHaveBeenCalledOnce();
+    expect(remote.listParticipants).toHaveBeenCalledExactlyOnceWith(source.id);
+    expect(remote.updateSessionRoomCount).not.toHaveBeenCalled();
+    expect(fields.company.value).toBe(source.companyName);
+    expect(fields.date.value).toBe(date);
+    expect(fields.roomCount.value).toBe('2');
+    expect(fields.simple.checked).toBe(true);
+    expect(button(container,'建立場次').disabled).toBe(false);
   });
 
   it.each(['clear','delete'] as const)('篩選外的目前場次仍依原確認字串執行 %s，目標為原場次',async action=>{

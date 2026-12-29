@@ -222,17 +222,30 @@ function Login({onLogin,busy}:{onLogin:(email:string,password:string)=>Promise<v
 
 function Registration({authId,sessions,current,participants,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;sessions:Session[];current:Session|null;participants:Participant[];onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(deleted:boolean,message:string,participantsChanged?:boolean)=>Promise<void>;setNotice:(s:string)=>void}){
   const[view,setView]=useState<'work'|'sessions'|'roster'>('work');const[date,setDate]=useState(taiwanToday);const[company,setCompany]=useState('');const[roomCount,setRoomCount]=useState(DEFAULT_ROOM_COUNT);const[workflowMode,setWorkflowMode]=useState<WorkflowMode>('standard');const[busy,setBusy]=useState(false);const[manage,setManage]=useState(false);const simple=isSimpleSession(current);
+  const dateInput=useRef<HTMLInputElement>(null);
+  const copySessionSettings=()=>{
+    if(!current||busy)return;
+    setCompany(current.companyName);
+    setWorkflowMode(getWorkflowMode(current));
+    setRoomCount(getRoomCount(current.roomCount));
+    setDate('');
+    dateInput.current?.focus();
+  };
   if(view==='roster')return <section><ManagementHeader title="名單管理" onBack={()=>setView('work')}/>{current?<RosterManager key={current.id} current={current} participants={participants} onUploaded={onImported} setNotice={setNotice}/>:<Empty text="請先到場次管理建立或選擇場次。"/>}</section>;
   if(view==='sessions')return <section>
     <ManagementHeader title="場次管理" onBack={()=>setView('work')}/>
     <div className="mx-auto grid max-w-4xl items-start gap-5 lg:grid-cols-2">
-      <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><h3 className="text-lg font-black">建立今日場次</h3><label className="block"><span className="label">公司名稱</span><input className="input" value={company} onChange={e=>setCompany(e.target.value)}/></label><label className="block"><span className="label">健檢日期</span><input type="date" className="input" value={date} onChange={e=>setDate(e.target.value)}/></label><WorkflowModeField value={workflowMode} onChange={setWorkflowMode} disabled={busy}/><RoomCountField value={roomCount} onChange={setRoomCount} disabled={busy}/><button disabled={busy||!company.trim()||!date||!isValidRoomCount(roomCount)} className="primary w-full disabled:opacity-40" onClick={async()=>{setBusy(true);try{await onCreated(await createSession(company,date,authId,roomCount,workflowMode));setCompany('');setRoomCount(DEFAULT_ROOM_COUNT);setWorkflowMode('standard');}catch(e){setNotice(friendlyError(e));}finally{setBusy(false);}}}>建立場次</button></div>
+      <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><h3 className="text-lg font-black">建立今日場次</h3><label className="block"><span className="label">公司名稱</span><input className="input" value={company} onChange={e=>setCompany(e.target.value)}/></label><label className="block"><span className="label">健檢日期</span><input ref={dateInput} type="date" className="input" value={date} onChange={e=>setDate(e.target.value)}/></label><WorkflowModeField value={workflowMode} onChange={setWorkflowMode} disabled={busy}/><RoomCountField value={roomCount} onChange={setRoomCount} disabled={busy}/><button disabled={busy||!company.trim()||!date||!isValidRoomCount(roomCount)} className="primary w-full disabled:opacity-40" onClick={async()=>{setBusy(true);try{await onCreated(await createSession(company,date,authId,roomCount,workflowMode));setCompany('');setRoomCount(DEFAULT_ROOM_COUNT);setWorkflowMode('standard');}catch(e){setNotice(friendlyError(e));}finally{setBusy(false);}}}>建立場次</button></div>
       <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
         <SessionList sessions={sessions} current={current} onSelect={onSelect}/>
         {current&&<div className="space-y-4 break-words border-t border-slate-200 pt-4" aria-label="當前選取場次">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-lg font-black">當前選取場次</h3>
             <button type="button" className="secondary min-h-10 px-3 text-sm" onClick={()=>onSelect('')}>取消選取場次</button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="secondary min-h-10 px-3 text-sm disabled:opacity-40" disabled={busy} onClick={copySessionSettings}>複製場次</button>
+            <p className="text-sm text-slate-600">僅帶入基本設定，不包含受檢者資料。</p>
           </div>
           <SessionRoomCountEditor key={current.id} session={current} onSaved={async updated=>{await onManaged(false,`超音波診間數量已更新為 ${getRoomCount(updated.roomCount)} 間。`,false);}}/>
           <SessionExportPanel session={current} participants={participants} setNotice={setNotice}/>
