@@ -761,6 +761,16 @@ describe('超音波診間暫時離開',()=>{
       updateRoom('診間 1','in_progress');
       return running;
     });
+    remote.complete.mockImplementationOnce(async()=>{
+      const completed=examination({
+        status:'completed',completedAt:'2026-10-07T00:03:05Z',durationSeconds:65,
+        actualItems:['腹部超音波'],itemCount:1,
+      });
+      remote.roomExamination.mockResolvedValue(null);
+      remote.examinations.mockResolvedValue([completed]);
+      updateRoom('診間 1','idle');
+      return completed;
+    });
     await render([person],simple);await selectSimplePerson();
     expect(button('開始檢查').disabled).toBe(true);
     await click(button('腹部超音波'));await click(button('甲狀腺超音波'));
