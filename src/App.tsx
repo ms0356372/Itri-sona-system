@@ -151,17 +151,20 @@ export default function App(){
     const scope={version,sessionId:currentId,controller:createRefreshCoalescer(async()=>{
       if(!workAccess.current.ready||version!==workAccess.current.version||currentId!==activeSessionId.current)return;
       const request=++participantRequest.current;
+      const isCurrent=()=>workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current;
       try{
-        const values=await listParticipants(currentId);
-        if(workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current){
-          if(values.some(person=>deletedIds.has(person.id))){
-            throw new Error('受檢名單正在同步，請重新讀取。');
-          }
-          setParticipants(values);
-          setParticipantSummarySource({sessionId:currentId,version});
+        let values=await listParticipants(currentId);
+        if(!isCurrent())return;
+        if(values.some(person=>deletedIds.has(person.id))){
+          setParticipantSummarySource(null);
+          values=await listParticipants(currentId);
+          if(!isCurrent())return;
+          if(values.some(person=>deletedIds.has(person.id)))throw new Error('受檢名單正在同步，請重新讀取。');
         }
+        setParticipants(values);
+        setParticipantSummarySource({sessionId:currentId,version});
       }catch(error){
-        if(version===workAccess.current.version&&workAccess.current.ready&&request===participantRequest.current&&currentId===activeSessionId.current){
+        if(isCurrent()){
           setParticipantSummarySource(null);
           throw error;
         }
@@ -179,7 +182,7 @@ export default function App(){
       onStatus:status=>{if(status==='SUBSCRIBED')refresh(false);},
     });
     void scope.controller.refresh().catch(showError);
-    return()=>{unsubscribe();scope.controller.dispose();if(participantRefresh.current===scope)participantRefresh.current=null;};
+    return()=>{unsubscribe();scope.controller.dispose();if(participantRefresh.current===scope){participantRequest.current++;participantRefresh.current=null;}};
   },[access.ready,userId,accessVersion,currentId]);
   useEffect(()=>{if(access.ready&&currentId)localStorage.setItem('itri-current-session',currentId);},[access.ready,currentId]);
 

@@ -15,17 +15,29 @@ export async function getRoomExamination(sessionId:string,roomId:string){const{d
 // leaves room for the returned Content-Location header. The session join
 // was measured separately and incurred a much more expensive RLS plan.
 const EXAMINATION_ID_BATCH_SIZE=200;
+const CONCURRENT_EXAMINATION_BATCHES=2;
 export async function listExaminations(participantIds:string[]){
   const ids=[...new Set(participantIds)];
   if(!ids.length)return[];
   const client=requireSupabase();
   const rows:ExaminationRow[]=[];
-  for(let offset=0;offset<ids.length;offset+=EXAMINATION_ID_BATCH_SIZE){
-    const batch=ids.slice(offset,offset+EXAMINATION_ID_BATCH_SIZE);
+  const readBatch=(batch:string[])=>{
     const included=new Set(batch);
-    rows.push(...await readCompleteRows<ExaminationRow>((from,to,exact)=>client.from('examinations')
+    return readCompleteRows<ExaminationRow>((from,to,exact)=>client.from('examinations')
       .select('*',{count:exact?'exact':undefined}).in('participant_id',batch).order('round_no').order('id').range(from,to),
-      row=>row.id,row=>included.has(row.participant_id)));
+      row=>row.id,row=>included.has(row.participant_id));
+  };
+  for(let offset=0;offset<ids.length;){
+    const pending:Promise<ExaminationRow[]>[]=[];
+    while(offset<ids.length&&pending.length<CONCURRENT_EXAMINATION_BATCHES){
+      pending.push(readBatch(ids.slice(offset,offset+EXAMINATION_ID_BATCH_SIZE)));
+      offset+=EXAMINATION_ID_BATCH_SIZE;
+    }
+    // Drain both reads before releasing the refresh controller on a failure.
+    for(const result of await Promise.allSettled(pending)){
+      if(result.status==='rejected')throw result.reason;
+      rows.push(...result.value);
+    }
   }
   if(new Set(rows.map(row=>row.id)).size!==rows.length)throw new Error('無法確認雲端檢查資料完整，請重新讀取。');
   return rows.sort((left,right)=>left.round_no-right.round_no||(left.id<right.id?-1:1)).map(mapExamination);

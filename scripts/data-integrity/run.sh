@@ -59,7 +59,11 @@ psql_local -1 < scripts/data-integrity/seed.sql > /dev/null
 psql_local -tAq < scripts/data-integrity/truth.sql > "$workspace/truth.jsonl"
 # Run both versions against one immutable synthetic dataset before any UI writes.
 if [[ -n ${DI_BASE_REPO:-} ]]; then
-  node scripts/data-integrity/benchmark.mjs "$DI_BASE_REPO" base > "$workspace/base.jsonl"
+  DI_TRUTH="$workspace/truth.jsonl" node scripts/data-integrity/benchmark.mjs "$DI_BASE_REPO" base > "$workspace/base.jsonl"
+fi
+if [[ -n ${DI_BEFORE_REPO:-} ]]; then
+  DI_GROUPS=people,queue,exam,sessions,xlsx DI_TRUTH="$workspace/truth.jsonl" \
+    node scripts/data-integrity/benchmark.mjs "$DI_BEFORE_REPO" head > "$workspace/before.jsonl"
 fi
 DI_TRUTH="$workspace/truth.jsonl" node scripts/data-integrity/benchmark.mjs "$PWD" head > "$workspace/head.jsonl"
 docker run -d --name "${api}-small" --network "$network" -p 127.0.0.1:3198:3000 \

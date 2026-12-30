@@ -191,6 +191,39 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
     await act(async()=>{select.value='priority';select.dispatchEvent(new Event('change',{bubbles:true}));});expect(names()).toEqual(['examining','called']);
   });
 
+  it('順位集合不符時，手動排序與搜尋仍能取消已提早安排者',async()=>{
+    const mismatch=new Map([['1',1],['2',2],['3',3],['4',4],['foreign',5]]);
+    queue.mockResolvedValue(mismatch);
+    const rows=defaultRows().map(item=>item.id==='4'?{...item,promotedAt:'2026-10-16T00:00:01Z'}:item);
+    await render(rows);
+    expect(names()).toEqual([]);
+    await changeSelect(container.querySelector<HTMLSelectElement>('select[aria-label="排序"]')!,'queue');
+    expect(button('提早安排',row('5'))).toBeUndefined();
+    await search('A4');
+    expect(names()).toEqual(['4']);
+    await click('取消提早安排',row('4'));
+    expect(cancelPromotedParticipant).toHaveBeenCalledExactlyOnceWith('4');
+    expect(promoteWaitingParticipant).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(queue).toHaveBeenCalledTimes(2);
+  });
+
+  it('舊取消操作在離開等候、切場或控制台卸載後失效',async()=>{
+    const rows=defaultRows().map(item=>item.id==='4'?{...item,promotedAt:'2026-10-16T00:00:01Z'}:item);
+    await render(rows);
+    const cancel=button('取消提早安排',row('4'))!;
+    const props=Object.keys(cancel).find(key=>key.startsWith('__reactProps$'))!;
+    const stale=(Reflect.get(cancel,props) as {onClick:()=>void}).onClick;
+    await render(rows.map(item=>item.id==='4'?{...item,status:'已叫號'}:item));
+    await act(async()=>stale());
+    await render(rows,{...session,id:'next'});
+    await act(async()=>stale());
+    await render(rows);
+    await act(async()=>root.render(null));
+    await act(async()=>stale());
+    expect(cancelPromotedParticipant).not.toHaveBeenCalled();
+  });
+
   it('同ID的人員排序欄位連續變動合併成一次queue刷新',async()=>{
     const rows=defaultRows();await render(rows);
     await render(rows.map(item=>item.id==='1'?{...item,status:'已叫號'}:item));

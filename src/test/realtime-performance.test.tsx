@@ -98,7 +98,7 @@ async function chooseSession(id:string){
   await act(async()=>{select.value=id;select.dispatchEvent(new Event('change',{bubbles:true}));});
   await settle();
 }
-function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return{promise,resolve};}
+function deferred<T>(){let resolve!:(value:T)=>void;let reject!:(error:Error)=>void;const promise=new Promise<T>((done,fail)=>{resolve=done;reject=fail;});return{promise,resolve,reject};}
 
 describe('App → Console Realtime request counters',()=>{
   beforeEach(()=>{
@@ -186,6 +186,42 @@ describe('App → Console Realtime request counters',()=>{
     await emit('participants',payload({id:'counter-a-person',session_id:'counter-a',status:'等候中'}));await settle();
     expect(progress()).toContain('今日排程 1 人');
     expect(progress()).toContain('已報到未完成 1 人（其中檢查中 0 人）');
+  });
+
+  it.each(['unrelated','recover','stale again','read failed','changed session'] as const)('初次名單讀取中的 PK-only DELETE：%s',async outcome=>{
+    const first=deferred<Participant[]>();const retry=deferred<Participant[]>();
+    remote.listParticipants.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+    const deleted=person('counter-a',{id:'deleted',name:'不應復活'});
+    const survivor=person();
+    await act(async()=>root.render(<App/>));
+    await emit('participants',{eventType:'DELETE',new:{},old:{id:deleted.id}});
+    await settle();
+    expect(remote.listParticipants).toHaveBeenCalledExactlyOnceWith('counter-a');
+    await act(async()=>first.resolve(outcome==='unrelated'?[survivor]:[deleted,survivor]));
+    if(outcome==='unrelated'){
+      await settle();
+      expect(remote.listParticipants).toHaveBeenCalledExactlyOnceWith('counter-a');
+      expect(progress()).toContain('今日排程 1 人');
+      return;
+    }
+    expect(progress()).toContain('現場進度尚未確認');
+    expect(container.textContent).not.toContain(deleted.name);
+    await settle();
+    expect(remote.listParticipants.mock.calls).toEqual([['counter-a'],['counter-a']]);
+    if(outcome==='changed session')await chooseSession('counter-b');
+    await act(async()=>{
+      if(outcome==='read failed')retry.reject(new Error('虛構重讀失敗'));
+      else retry.resolve(outcome==='recover'?[]:[deleted,survivor]);
+    });
+    await settle();
+    expect(remote.listParticipants.mock.calls).toEqual(outcome==='changed session'?[['counter-a'],['counter-a'],['counter-b']]:[['counter-a'],['counter-a']]);
+    expect(container.textContent).not.toContain(deleted.name);
+    if(outcome==='recover')expect(progress()).toContain('今日排程 0 人');
+    else if(outcome==='changed session')expect(container.textContent).toContain('counter-b受檢者');
+    else{
+      expect(progress()).toContain('現場進度尚未確認');
+      expect(container.textContent).toContain(outcome==='read failed'?'虛構重讀失敗':'受檢名單正在同步');
+    }
   });
 
   it('同一受檢者各次狀態變更與刪除、清除更新全場進度',async()=>{
