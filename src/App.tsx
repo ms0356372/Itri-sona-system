@@ -148,10 +148,11 @@ export default function App(){
     // PK-only DELETE events can precede the first list response. Tombstones
     // prevent that response from restoring a deleted participant.
     const deletedIds=new Set<string>();
+    let active=true;
     const scope={version,sessionId:currentId,controller:createRefreshCoalescer(async()=>{
-      if(!workAccess.current.ready||version!==workAccess.current.version||currentId!==activeSessionId.current)return;
+      if(!active||!workAccess.current.ready||version!==workAccess.current.version||currentId!==activeSessionId.current)return;
       const request=++participantRequest.current;
-      const isCurrent=()=>workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current;
+      const isCurrent=()=>active&&workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current;
       try{
         let values=await listParticipants(currentId);
         if(!isCurrent())return;
@@ -171,7 +172,7 @@ export default function App(){
       }
     })};
     participantRefresh.current=scope;
-    const showError=(error:unknown)=>{if(workAccess.current.ready&&version===workAccess.current.version&&currentId===activeSessionId.current)setNotice(friendlyError(error));};
+    const showError=(error:unknown)=>{if(active&&workAccess.current.ready&&version===workAccess.current.version&&currentId===activeSessionId.current)setNotice(friendlyError(error));};
     const refresh=(invalidate=true)=>{
       if(invalidate){participantRequest.current++;participantRevision.current++;}
       void scope.controller.schedule(invalidate).catch(showError);
@@ -182,7 +183,11 @@ export default function App(){
       onStatus:status=>{if(status==='SUBSCRIBED')refresh(false);},
     });
     void scope.controller.refresh().catch(showError);
-    return()=>{unsubscribe();scope.controller.dispose();if(participantRefresh.current===scope){participantRequest.current++;participantRefresh.current=null;}};
+    return()=>{
+      active=false;
+      unsubscribe();scope.controller.dispose();
+      if(participantRefresh.current===scope)participantRefresh.current=null;
+    };
   },[access.ready,userId,accessVersion,currentId]);
   useEffect(()=>{if(access.ready&&currentId)localStorage.setItem('itri-current-session',currentId);},[access.ready,currentId]);
 
