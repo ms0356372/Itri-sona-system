@@ -1,4 +1,5 @@
 import {requireSupabase} from '../../lib/supabase';
+import {readCompleteRows} from '../../lib/completeRows';
 import type {Examination,UltrasoundItemName} from '../../types';
 import {ultrasoundItemNames} from '../../types';
 import {db} from '../history/db';
@@ -10,7 +11,25 @@ const mapExamination=(row:ExaminationRow):Examination=>({id:row.id,participantId
 
 export async function getExamination(participantId:string){const{data,error}=await requireSupabase().from('examinations').select('*').eq('participant_id',participantId).in('status',['waiting','in_progress']).order('round_no',{ascending:false}).limit(1).maybeSingle();if(error)throw error;return data?mapExamination(data as ExaminationRow):null;}
 export async function getRoomExamination(sessionId:string,roomId:string){const{data,error}=await requireSupabase().from('examinations').select('*,participants!inner(session_id)').eq('participants.session_id',sessionId).in('room_id',getRoomAliases(roomId)).eq('status','in_progress').maybeSingle();if(error)throw error;return data?mapExamination(data as unknown as ExaminationRow):null;}
-export async function listExaminations(participantIds:string[]){if(!participantIds.length)return[];const{data,error}=await requireSupabase().from('examinations').select('*').in('participant_id',participantIds).order('round_no');if(error)throw error;return(data as ExaminationRow[]).map(mapExamination);}
+// A batch of 200 UUIDs bounds the encoded IN filter below 8 KB and
+// leaves room for the returned Content-Location header. The session join
+// was measured separately and incurred a much more expensive RLS plan.
+const EXAMINATION_ID_BATCH_SIZE=200;
+export async function listExaminations(participantIds:string[]){
+  const ids=[...new Set(participantIds)];
+  if(!ids.length)return[];
+  const client=requireSupabase();
+  const rows:ExaminationRow[]=[];
+  for(let offset=0;offset<ids.length;offset+=EXAMINATION_ID_BATCH_SIZE){
+    const batch=ids.slice(offset,offset+EXAMINATION_ID_BATCH_SIZE);
+    const included=new Set(batch);
+    rows.push(...await readCompleteRows<ExaminationRow>((from,to,exact)=>client.from('examinations')
+      .select('*',{count:exact?'exact':undefined}).in('participant_id',batch).order('round_no').order('id').range(from,to),
+      row=>row.id,row=>included.has(row.participant_id)));
+  }
+  if(new Set(rows.map(row=>row.id)).size!==rows.length)throw new Error('無法確認雲端檢查資料完整，請重新讀取。');
+  return rows.sort((left,right)=>left.round_no-right.round_no||(left.id<right.id?-1:1)).map(mapExamination);
+}
 export function isUltrasoundItemName(item:string):item is UltrasoundItemName{return ultrasoundItemNames.some(name=>name===item);}
 export function getPlannedUltrasoundItems(items:readonly string[]):UltrasoundItemName[]{return items.filter(isUltrasoundItemName);}
 export function areValidUltrasoundItems(items:readonly string[]):items is readonly UltrasoundItemName[]{return items.every(isUltrasoundItemName);}

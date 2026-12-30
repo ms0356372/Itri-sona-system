@@ -670,8 +670,10 @@ describe('超音波診間暫時離開',()=>{
   });
 
   it('檢查中從本台離開與返回，恢復原輪次和醫師已選項目，沒有另開或完成檢查',async()=>{
-    remote.examination.mockResolvedValue(examination());
+    const running=examination();
+    remote.examination.mockResolvedValue(running);
     await render();await input(queryInput(),'A123456789');
+    remote.roomExamination.mockResolvedValue(running);
     updateRoom('診間 1','in_progress');await render();
     await click(button('暫時離開'));
     expect(button('完成檢查').disabled).toBe(true);expect(button('開始檢查').disabled).toBe(true);
@@ -753,7 +755,12 @@ describe('超音波診間暫時離開',()=>{
   it('簡易受檢者方案一般仍可手動選超音波、開始與完成，保留雲端時間及實際項目',async()=>{
     const simple={...session,workflowMode:'simple' as const};
     const person=participant({groupCode:null,slot:null,queueNumber:12,checkinNo:'12',plannedItems:['一般']});
-    remote.start.mockImplementationOnce(async()=>{updateRoom('診間 1','in_progress');return examination();});
+    remote.start.mockImplementationOnce(async()=>{
+      const running=examination();
+      remote.roomExamination.mockResolvedValue(running);
+      updateRoom('診間 1','in_progress');
+      return running;
+    });
     await render([person],simple);await selectSimplePerson();
     expect(button('開始檢查').disabled).toBe(true);
     await click(button('腹部超音波'));await click(button('甲狀腺超音波'));

@@ -17,11 +17,11 @@ import type {ImportTemplateKind} from '../import-help/templates';
 
 const blankPerson=(companyName:string):MasterPerson=>({companyName,companyKey:normalizeCompanyName(companyName),employeeNo:'',name:'',nationalId:'',gender:'',originalActivity:'',item:'',extension:'',updatedAt:new Date().toISOString()});
 const today=()=>new Date().toISOString().slice(0,10);
-type Props={current:Session;participants:Participant[];onUploaded:(message:string)=>Promise<void>;setNotice:(message:string)=>void};
+type Props={current:Session;participants:Participant[];canUpload?:()=>boolean;onUploaded:(message:string)=>Promise<void>;setNotice:(message:string)=>void};
 type MasterImportPreview={rows:MasterPerson[];currentCount:number;summary:MasterUpdateSummary};
 const masterErrorMessage=(error:unknown)=>{if(error instanceof Error)return error.message;if(error&&typeof error==='object'&&'message' in error&&typeof error.message==='string')return error.message;if(typeof error==='string')return error;return '本機大名單儲存失敗，請稍後重試。';};
 
-export function RosterManager({current,participants,onUploaded,setNotice}:Props){
+export function RosterManager({current,participants,canUpload,onUploaded,setNotice}:Props){
   const simple=isSimpleSession(current);
   const[master,setMaster]=useState<MasterPerson[]>([]);const[masterLocked,setMasterLockedState]=useState(false);const[replacement,setReplacement]=useState<MasterImportPreview|null>(null);const[showUnlock,setShowUnlock]=useState(false);const[prepared,setPrepared]=useState<PreparedPerson[]>([]);const[pending,setPending]=useState<PreparedPerson[]>([]);const[help,setHelp]=useState(false);const[busy,setBusy]=useState(false);const[error,setError]=useState('');const[addMode,setAddMode]=useState<'master'|'new'|null>(null);const masterOperation=useRef(false);const active=useRef(true);const started=participants.some(p=>p.checkedInAt);
   const[uploadMetadata,setUploadMetadata]=useState<PreparedUploadMetadata|null>(null);
@@ -50,6 +50,7 @@ export function RosterManager({current,participants,onUploaded,setNotice}:Props)
   const resolve=(row:PreparedPerson)=>{const valid=row.employeeNo&&row.name&&row.scheduleDate&&row.slot&&row.item;if(!valid){setError('請先補齊工號、姓名、日期、時段與項目。');return;}finalize([...prepared,{...row,issues:[],confirmed:true}]);setPending(value=>value.filter(item=>item.localId!==row.localId));setError('');};
   const complete=pending.length===0&&prepared.length>0;
   const uploadSchedule=async()=>{
+    if(canUpload&&!canUpload())return;
     if(!confirm('此版本將上傳至雲端，但不包含身分證。確定繼續？'))return;
     const sessionId=current.id;
     const rows=prepared;
@@ -58,7 +59,7 @@ export function RosterManager({current,participants,onUploaded,setNotice}:Props)
     setBusy(true);setError('');
     let succeeded=false;
     try{
-      const result=await uploadPreparedSchedule(sessionId,rows);
+      const result=await uploadPreparedSchedule(sessionId,rows,()=>isCurrent()&&(canUpload?.()??true));
       succeeded=true;
       // Capture the submitted content, including existing rows skipped by the upload service.
       const metadata:PreparedUploadMetadata={sessionId,lastUploadedAt:new Date().toISOString(),lastUploadedCount:rows.length,uploadedPreparedSignature:signature};

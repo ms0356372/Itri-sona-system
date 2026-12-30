@@ -460,6 +460,16 @@ describe('App 帳號頁面權限、資料載入與同步',()=>{
     expect(container.textContent).not.toContain('今日超音波狀況 Excel 已完成下載');
   });
 
+  it('匯出讀取第二批失敗時不下載任何檔案，原頁面可重新匯出',async()=>{
+    const container=await mount();await click(container,'場次管理');
+    remote.listExaminations.mockRejectedValueOnce(new Error('無法確認雲端資料完整，請重新讀取。'));
+    await click(container,'匯出今日超音波狀況');
+    expect(remote.downloadUltrasoundReport).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('匯出失敗');
+    await click(container,'匯出今日報到狀況');
+    expect(remote.downloadCheckinReport).toHaveBeenCalledOnce();
+  });
+
   it('場次建立仍執行中換成另一全權限帳號，舊成功回呼不可選取或載入舊帳號新增的場次',async()=>{
     const pending=deferred<Session>();remote.createSession.mockReturnValueOnce(pending.promise);
     remote.permissions.set('staff-2',staff({userId:'staff-2'}));

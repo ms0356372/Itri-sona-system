@@ -1,7 +1,7 @@
 import {getStandardWaitingQueue} from '../features/workflow/service';
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 
-const remote=vi.hoisted(()=>({rpc:vi.fn()}));
+const remote=vi.hoisted(()=>({rpc:vi.fn(),order:vi.fn(),range:vi.fn()}));
 vi.mock('../lib/supabase',()=>({requireSupabase:()=>({rpc:remote.rpc})}));
 
 import {cancelPromotedParticipant,promoteWaitingParticipant} from '../features/console/service';
@@ -10,7 +10,11 @@ const first={participant_id:'participant-1',queue_position:1};
 const second={participant_id:'participant-2',queue_position:2};
 
 describe('標準模式候檢 queue RPC 邊界',()=>{
-  beforeEach(()=>{remote.rpc.mockReset();});
+  beforeEach(()=>{
+    remote.rpc.mockReset().mockReturnValue({order:remote.order,range:remote.range});
+    remote.order.mockReset().mockReturnValue({order:remote.order,range:remote.range});
+    remote.range.mockReset();
+  });
 
   it.each([
     {name:'提早安排',run:()=>promoteWaitingParticipant('participant-1'),rpc:'promote_waiting_participant'},
@@ -22,16 +26,17 @@ describe('標準模式候檢 queue RPC 邊界',()=>{
   });
 
   it('查詢僅傳場次 id，使用伺服器順位而不依陣列順序重新編號',async()=>{
-    remote.rpc.mockResolvedValue({data:[second,first],error:null});
+    remote.range.mockResolvedValue({data:[second,first],count:2,error:null});
     const queue=await getStandardWaitingQueue('session-1');
     expect(queue).toEqual(new Map([['participant-2',2],['participant-1',1]]));
     expect(queue.get('participant-1')).toBe(1);
     expect(queue.get('participant-2')).toBe(2);
-    expect(remote.rpc).toHaveBeenCalledExactlyOnceWith('get_standard_waiting_queue',{p_session_id:'session-1'});
+    expect(remote.rpc).toHaveBeenCalledExactlyOnceWith('get_standard_waiting_queue',{p_session_id:'session-1'},{count:'exact'});
+    expect(remote.order.mock.calls).toEqual([['queue_position'],['participant_id']]);
   });
 
   it('沒有等候者時接受空陣列，不捏造順位',async()=>{
-    remote.rpc.mockResolvedValue({data:[],error:null});
+    remote.range.mockResolvedValue({data:[],count:0,error:null});
     expect(await getStandardWaitingQueue('session-1')).toEqual(new Map());
   });
 
@@ -39,9 +44,10 @@ describe('標準模式候檢 queue RPC 邊界',()=>{
     {name:'提早安排',run:()=>promoteWaitingParticipant('participant-1')},
     {name:'取消提早安排',run:()=>cancelPromotedParticipant('participant-1')},
     {name:'查詢',run:()=>getStandardWaitingQueue('session-1')},
-  ])('$name 保留 RPC 權限／業務錯誤，不偽造成功',async({run})=>{
+  ])('$name 保留 RPC 權限／業務錯誤，不偽造成功',async({run,name})=>{
     const error={code:'42501',message:'permission_denied'};
-    remote.rpc.mockResolvedValue({data:[first],error});
+    if(name==='查詢')remote.range.mockResolvedValue({data:[first],error});
+    else remote.rpc.mockResolvedValue({data:[first],error});
     await expect(run()).rejects.toBe(error);
   });
 
@@ -49,9 +55,10 @@ describe('標準模式候檢 queue RPC 邊界',()=>{
     {name:'提早安排',run:()=>promoteWaitingParticipant('participant-1')},
     {name:'取消提早安排',run:()=>cancelPromotedParticipant('participant-1')},
     {name:'查詢',run:()=>getStandardWaitingQueue('session-1')},
-  ])('$name 網路失敗直接回報，不以本機 queue fallback',async({run})=>{
+  ])('$name 網路失敗直接回報，不以本機 queue fallback',async({run,name})=>{
     const error=new Error('network unavailable');
-    remote.rpc.mockRejectedValue(error);
+    if(name==='查詢')remote.range.mockRejectedValue(error);
+    else remote.rpc.mockRejectedValue(error);
     await expect(run()).rejects.toBe(error);
   });
 
@@ -80,12 +87,12 @@ describe('標準模式候檢 queue RPC 邊界',()=>{
     {name:'順位有缺口',data:[first,{...second,queue_position:3}]},
     {name:'有效列後含無效列',data:[first,{}]},
   ])('拒絕$name，整批失敗避免產生另一套排序',async({data})=>{
-    remote.rpc.mockResolvedValue({data,error:null});
-    await expect(getStandardWaitingQueue('session-1')).rejects.toThrow(/^invalid_standard_waiting_queue$/);
+    remote.range.mockResolvedValue({data,count:Array.isArray(data)?data.length:1,error:null});
+    await expect(getStandardWaitingQueue('session-1')).rejects.toThrow(/invalid_standard_waiting_queue|無法確認雲端資料完整/);
   });
 
   it('回應中的額外資料不傳入 queue map',async()=>{
-    remote.rpc.mockResolvedValue({data:[{...first,checked_in_at:'2026-10-16T00:30:00Z',promoted_at:'2026-10-16T01:00:00Z',full_name:'private-name'}],error:null});
+    remote.range.mockResolvedValue({data:[{...first,checked_in_at:'2026-10-16T00:30:00Z',promoted_at:'2026-10-16T01:00:00Z',full_name:'private-name'}],count:1,error:null});
     const queue=await getStandardWaitingQueue('session-1');
     expect([...queue]).toEqual([['participant-1',1]]);
   });

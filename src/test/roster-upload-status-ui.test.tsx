@@ -111,7 +111,7 @@ describe('標準每日排程的持續上傳狀態',()=>{
     expect(status()?.textContent).toBe('✓ 已上傳 151 筆・11:36');
     expect(status()?.className).toMatch(/emerald|green/);
     expect(button('重新上傳今日排程').disabled).toBe(false);
-    expect(upload).toHaveBeenCalledWith(session.id,rows);
+    expect(upload).toHaveBeenCalledWith(session.id,rows,expect.any(Function));
     expect(await database.getPreparedUpload(session.id)).toMatchObject({sessionId:session.id,lastUploadedAt:'2026-10-08T03:36:00.000Z',lastUploadedCount:151});
   });
 
@@ -326,7 +326,7 @@ describe('標準每日排程的持續上傳狀態',()=>{
     await input(container.querySelector<HTMLInputElement>('input[aria-label="王小明 時段"]')!,'08:00~08:30');
     await act(async()=>{finish({inserted:1,skipped:0});});
     await until(()=>onUploaded.mock.calls.length===1);
-    expect(upload).toHaveBeenCalledWith(session.id,[prepared]);
+    expect(upload).toHaveBeenCalledWith(session.id,[prepared],expect.any(Function));
     expect((await database.getPreparedUpload(session.id))?.uploadedPreparedSignature).toBe(preparedScheduleSignature([prepared]));
     expect(status()?.textContent).toBe('⚠ 排程內容已變更，請重新上傳');
     expect(button('重新上傳今日排程').disabled).toBe(false);

@@ -37,7 +37,7 @@ const roomError=(error:unknown)=>{
 };
 type RoomWorkspace={mode:'nationalId'|'employeeNo'|'list';query:string;selected:Participant|null;localPerson:{name:string;employeeNo:string}|null;records:HistoricalRecord[];items:UltrasoundItem[];expanded:UltrasoundItem[];examination:Examination|null;showTimer:boolean;clockOffset:number;confirming:boolean;actualItems:UltrasoundItem[];message:string};
 
-export function UltrasoundRoom({current,participants,onChanged=async()=>undefined,claimState}:{current:Session|null;participants:Participant[];onChanged?:()=>Promise<void>;claimState?:RoomClaimState}){
+export function UltrasoundRoom({current,participants,participantsReady=true,onChanged=async()=>undefined,claimState}:{current:Session|null;participants:Participant[];participantsReady?:boolean;onChanged?:()=>Promise<void>;claimState?:RoomClaimState}){
   const simple=isSimpleSession(current);
   const todayLabel=simple?'今日名單':'今日排程';
   const displayedDemoPatient:Participant=simple?{...demoPatient,queueNumber:15,checkinNo:'15',groupCode:null,slot:null}:demoPatient;
@@ -81,7 +81,7 @@ export function UltrasoundRoom({current,participants,onChanged=async()=>undefine
   const unavailable=Boolean(current&&!confirmedRoom)||(!demo&&(!current||roomClaims.loading||roomStates.loading||Boolean(roomStates.error)||!status));
   const locked=examination?.status==='in_progress'&&examination.roomId===room;
   const patientActionsDisabled=busy||roomClaims.busy||away||unavailable||restoring||loadedWorkspace!==workspaceKey;
-  const waitingQueue=useWaitingQueue(current,participants,!demo&&mode==='list'&&!selected&&!locked&&examination?.status!=='completed');
+  const waitingQueue=useWaitingQueue(current,participants,participantsReady&&!demo&&mode==='list'&&!selected&&!locked&&examination?.status!=='completed');
   const visibleParticipants=waitingQueue.participants??participants;
   const waitingQueueUnconfirmed=!demo&&!simple&&Boolean(current)&&waitingQueue.participants===undefined;
   useEffect(()=>{if(demo&&current&&!confirmedRoom)setDemo(false);},[demo,current,confirmedRoom]);

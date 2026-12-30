@@ -1,6 +1,6 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 import type {WorkflowMode} from '../types';
-const remote=vi.hoisted(()=>({from:vi.fn(),select:vi.fn(),insert:vi.fn(),single:vi.fn(),neq:vi.fn(),order:vi.fn(),rpc:vi.fn()}));
+const remote=vi.hoisted(()=>({from:vi.fn(),select:vi.fn(),insert:vi.fn(),single:vi.fn(),neq:vi.fn(),order:vi.fn(),range:vi.fn(),rpc:vi.fn()}));
 vi.mock('../lib/supabase',()=>({requireSupabase:()=>({from:remote.from,rpc:remote.rpc})}));
 import {createSession,listSessions,updateSessionRoomCount} from '../features/sessions/service';
 import {getQueueNumber,getWorkflowMode,isSimpleSession,isStandardSession} from '../features/workflow/mode';
@@ -11,6 +11,7 @@ describe('場次 workflow 與共用資料相容',()=>{
     for(const fn of Object.values(remote))fn.mockReset();
     remote.from.mockReturnValue({insert:remote.insert,select:remote.select});remote.insert.mockReturnValue({select:remote.select});
     remote.select.mockReturnValue({single:remote.single,neq:remote.neq});remote.neq.mockReturnValue({order:remote.order});
+    remote.order.mockReturnValue({order:remote.order,range:remote.range});
     remote.single.mockResolvedValue({data:row,error:null});remote.rpc.mockResolvedValue({data:row,error:null});
   });
   it('簡易場次模式與診間數一起建立，返回模式持久化',async()=>{
@@ -22,7 +23,7 @@ describe('場次 workflow 與共用資料相容',()=>{
     expect(remote.from).not.toHaveBeenCalled();
   });
   it('讀取與場次切換保留各自 mode，missing/null 舊場次預設 standard',async()=>{
-    remote.order.mockReturnValueOnce({order:remote.order}).mockResolvedValueOnce({data:[row,{...row,id:'legacy',workflow_mode:undefined},{...row,id:'legacy-null',workflow_mode:null}],error:null});
+    remote.range.mockResolvedValueOnce({data:[row,{...row,id:'legacy',workflow_mode:undefined},{...row,id:'legacy-null',workflow_mode:null}],count:3,error:null});
     const result=await listSessions();expect(result.map(value=>getWorkflowMode(value))).toEqual(['simple','standard','standard']);
     expect(isSimpleSession(result[0])).toBe(true);expect(isStandardSession(result[1])).toBe(true);
     expect(getWorkflowMode(null)).toBe('standard');

@@ -1,4 +1,5 @@
 import {requireSupabase} from '../../lib/supabase';
+import {readCompleteRows} from '../../lib/completeRows';
 import type {Session,WorkflowMode} from '../../types';
 import {DEFAULT_ROOM_COUNT,getRoomCount,isValidRoomCount,MAX_ROOM_COUNT,MIN_ROOM_COUNT} from '../room/status';
 import {formatRoomCountError} from '../../lib/errors';
@@ -13,9 +14,12 @@ function validateRoomCount(roomCount:number):void{
 }
 
 export async function listSessions(){
-  const {data,error}=await requireSupabase().from('health_sessions').select(sessionColumns).neq('status','closed').order('session_date',{ascending:false}).order('created_at',{ascending:false});
-  if(error)throw error;
-  return (data as SessionRow[]).map(mapSession);
+  const client=requireSupabase();
+  const rows=await readCompleteRows<SessionRow>((from,to,exact)=>client.from('health_sessions')
+    .select(sessionColumns,{count:exact?'exact':undefined}).neq('status','closed').order('session_date',{ascending:false})
+    .order('created_at',{ascending:false}).order('id').range(from,to),
+    row=>row.id,row=>row.status==='active'||row.status==='closing');
+  return rows.map(mapSession);
 }
 
 export async function createSession(companyName:string,sessionDate:string,userId:string,roomCount=DEFAULT_ROOM_COUNT,workflowMode:WorkflowMode='standard'){

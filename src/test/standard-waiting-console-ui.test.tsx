@@ -138,6 +138,7 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
   });
 
   it('非等候狀態不顯示提早安排操作或badge，原叫號仍正常',async()=>{
+    queue.mockResolvedValueOnce(new Map([['1',1]]));
     await render([person('1'),person('4',{status:'上廁所',promotedAt:'2026-10-16T01:00:00Z'})]);
     expect(button('提早安排',row('4'))).toBeUndefined();expect(button('取消提早安排',row('4'))).toBeUndefined();expect(row('4').textContent).not.toContain('提早安排');
     await click('叫號',row('1'));expect(callParticipant).toHaveBeenCalledExactlyOnceWith('1');expect(changed).toHaveBeenCalledTimes(1);
@@ -158,6 +159,15 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
     await render();expect(container.querySelector('[role="status"]')?.textContent).toContain('候檢順位讀取中');expect(button('提早安排')).toBeUndefined();
     expect(names()).toEqual([]);expect(container.querySelector('tbody')?.textContent).toContain('候檢順位尚未確認，請等候載入或重試。');expect(container.querySelector('tbody')?.textContent).not.toContain('此分組尚無今日受檢者');
     await act(async()=>{pending.resolve(defaultRanks());});expect(container.querySelector('[role="status"]')).toBeNull();expect(button('提早安排',row('4'))).toBeDefined();expect(names()).toEqual(['1','2','3','4','5']);
+  });
+
+  it('候檢總數相同但成員異動時仍停用正式順位，完整名單同步後可重新排序',async()=>{
+    queue.mockResolvedValueOnce(new Map([['1',1],['2',2],['3',3],['4',4],['替換',5]]));
+    await render();
+    expect(names()).toEqual([]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('候檢名單正在同步，順位尚未確認');
+    await click('重試');
+    expect(names()).toEqual(['1','2','3','4','5']);
   });
 
   it('順位更新失敗清除可操作的舊rank，顯示明確錯誤與重試',async()=>{
