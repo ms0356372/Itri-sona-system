@@ -178,6 +178,41 @@ describe('超音波診間暫時離開',()=>{
     expect(container.textContent).toContain('身分證與歷年結果不會上傳 Supabase');
   });
 
+  it('歷年拖放多份以原順序處理，忙碌時擋住原生選檔，移場不處理舊事件',async()=>{
+    await render();await click(button('歷年資料'));
+    const input=container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const first=new File(['workbook'],'first.XLS');
+    const second=new File(['workbook'],'second.xlsx');
+    const parsed={sheetName:'合成',headers:[],missing:[],records:[],sourceRows:0,failed:0,rowErrors:[]};
+    let finish!:(value:typeof parsed)=>void;
+    vi.mocked(parseHistoryFile).mockReset().mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;})).mockResolvedValue(parsed);
+    vi.mocked(importHistory).mockReset().mockResolvedValue({inserted:0,skipped:0,pending:0,failed:0});
+    const drop=(target:HTMLInputElement,files:File[])=>{
+      const event=new Event('drop',{bubbles:true,cancelable:true});
+      Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files}});
+      target.parentElement!.dispatchEvent(event);
+    };
+    await act(async()=>{
+      drop(input,[first,second]);
+      Object.defineProperty(input,'files',{value:[second],configurable:true});
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    expect(parseHistoryFile).toHaveBeenCalledExactlyOnceWith(first,expect.any(Function));
+    expect(input.disabled).toBe(true);
+    await act(async()=>{finish(parsed);});
+    expect(vi.mocked(parseHistoryFile).mock.calls.map(([current])=>current)).toEqual([first,second]);
+    expect(importHistory).toHaveBeenCalledTimes(2);
+    expect(input.disabled).toBe(false);
+
+    vi.mocked(parseHistoryFile).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    await act(async()=>{drop(input,[first,second]);});
+    await render([],{...session,id:'new-history-session'});
+    await act(async()=>{finish(parsed);});
+    expect(importHistory).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(parseHistoryFile).mock.calls.map(([current])=>current)).toEqual([first,second,first]);
+    expect(container.textContent).not.toContain('first.XLS');
+  });
+
   it('localStorage只提供偏好，取得雲端確認前不還原病人或允許診間操作',async()=>{
     localStorage.setItem('itri-ultrasound-room','診間 1');
     remote.claimOwned=false;remote.claimConfirmed=false;remote.claimLoading=true;

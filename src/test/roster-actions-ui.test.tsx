@@ -315,6 +315,38 @@ describe('標準模式每日排程卡片操作',()=>{
     expect(container.textContent).not.toContain('確認並上傳（不含身分證）');
   });
 
+  it('每日排程拖放沿用原整理，與大名單及點選共用忙碌限制',async()=>{
+    await render();
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="解鎖公司大名單"]')!);
+    await click(button('確認解鎖'));
+    const inputs=Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    await until(()=>inputs.every(input=>!input.disabled));
+    const masterFile=new File(['master'],'master.xlsx');
+    const dailyFile=new File(['daily'],'daily.XLSX');
+    const drop=(input:HTMLInputElement,file:File)=>{
+      const event=new Event('drop',{bubbles:true,cancelable:true});
+      Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files:[file]}});
+      input.parentElement!.dispatchEvent(event);
+      return event;
+    };
+    let finish!: (rows:DailySchedulePerson[])=>void;
+    dailyReader.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    await act(async()=>{
+      expect(drop(inputs[1],dailyFile).defaultPrevented).toBe(true);
+      drop(inputs[0],masterFile);
+      Object.defineProperty(inputs[1],'files',{value:[dailyFile],configurable:true});
+      inputs[1].dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    await until(()=>typeof finish==='function');
+    expect(dailyReader).toHaveBeenCalledExactlyOnceWith(dailyFile);
+    expect(readMasterFile).not.toHaveBeenCalled();
+    expect(inputs.every(input=>input.disabled)).toBe(true);
+    await act(async()=>{finish([daily]);});
+    await until(()=>notices.mock.calls.some(([message])=>message.startsWith('每日排程已整理')));
+    expect((await database.getPreparedSchedule(session.id)).map(row=>row.employeeNo)).toEqual(['00125']);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
   it('尚無整理後排程時兩鍵皆禁用，不產生檔案或送出雲端上傳',async()=>{
     await render();
     expect(button('匯出整理後 Excel').disabled).toBe(true);
