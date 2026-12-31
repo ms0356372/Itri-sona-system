@@ -7,6 +7,7 @@ import {createSession,listSessions} from './features/sessions/service';
 import {RoomCountField} from './features/sessions/RoomCountField';
 import {SessionRoomCountEditor} from './features/sessions/SessionRoomCountEditor';
 import {SessionList} from './features/sessions/SessionList';
+import {BatchDeleteDialog} from './features/sessions/BatchDeleteDialog';
 import {defaultWorkSession,groupSessionsByDate,sessionDateGroups,sessionDateLabels} from './features/sessions/sessionDates';
 import {DEFAULT_ROOM_COUNT,getRoomCount,isValidRoomCount} from './features/room/status';
 import {listParticipants} from './features/schedule/service';
@@ -63,6 +64,10 @@ export default function App(){
   const participantRequest=useRef(0);
   const participantRevision=useRef(0);
   const authRequest=useRef(0);
+  const authenticatedUser=useRef<string|null>(null);
+  const signingOut=useRef(false);
+  const batchRegistration=useRef(false);
+  batchRegistration.current=effectivePage==='registration';
   const activeSessionId=useRef(current?.id??null);activeSessionId.current=current?.id??null;
   const participantIds=useRef<ReadonlySet<string>>(new Set());
   participantIds.current=new Set(participants.filter(person=>person.sessionId===current?.id).map(person=>person.id));
@@ -114,11 +119,11 @@ export default function App(){
     let active=true;
     const generation=authRequest.current;
     void supabase.auth.getSession().then(({data})=>{
-      if(active&&generation===authRequest.current){setAuth(data.session);setChecking(false);}
+      if(active&&generation===authRequest.current){authenticatedUser.current=data.session?.user.id??null;setAuth(data.session);setChecking(false);}
     }).catch(error=>{if(active&&generation===authRequest.current){setChecking(false);setNotice(friendlyError(error));}});
     const{data:{subscription}}=supabase.auth.onAuthStateChange((_event,next)=>{
       authRequest.current++;
-      if(active){setAuth(next);setChecking(false);}
+      if(active){authenticatedUser.current=next?.user.id??null;setAuth(next);setChecking(false);}
     });
     return()=>{active=false;subscription.unsubscribe();};
   },[]);
@@ -194,15 +199,16 @@ export default function App(){
   if(checking)return <Shell><div className="grid min-h-[60vh] place-items-center text-slate-500">正在確認登入狀態…</div></Shell>;
   if(!auth)return <Shell><Login onLogin={async(email,password)=>{
     setBusy(true);
-    try{const{data,error}=await signIn(email,password);if(error)throw error;setAuth(data.session);}
+    try{const{data,error}=await signIn(email,password);if(error)throw error;authenticatedUser.current=data.session?.user.id??null;setAuth(data.session);}
     catch(error){throw new Error(friendlyError(error));}
     finally{setBusy(false);}
   }} busy={busy}/></Shell>;
   const header=<div className="system-user"><span>{access.permissions?.displayName||auth.user.email}</span><button disabled={busy} onClick={async()=>{
+    signingOut.current=true;
     setBusy(true);
     try{await roomClaims.release().catch(()=>false);await signOut();}
     catch(error){setNotice(friendlyError(error));}
-    finally{setBusy(false);}
+    finally{signingOut.current=false;setBusy(false);}
   }}><LogOut size={17}/>登出</button></div>;
   if(!access.ready||!effectivePage)return <Shell header={header}>
     <div role={access.loading?'status':'alert'} className="mx-auto mt-10 max-w-xl rounded-2xl bg-white p-6 text-center font-bold text-slate-700">
@@ -220,13 +226,27 @@ export default function App(){
   };
   const canManageRegistration=()=>workAccess.current.ready&&workAccess.current.userId===userId&&canUsePage(workAccess.current.permissions,'registration');
   const canManageSession=(id:string)=>canManageRegistration()&&activeSessionId.current===id&&sessions.some(session=>session.id===id);
+  const canRunBatch=()=>batchRegistration.current&&!signingOut.current&&authenticatedUser.current===userId
+    &&workAccess.current.version===accessVersion&&canManageRegistration();
+  const batchSessionDeleted=(id:string)=>{
+    if(authenticatedUser.current!==userId||!canManageRegistration())return;
+    if(localStorage.getItem('itri-current-session')===id)localStorage.removeItem('itri-current-session');
+    sessionRequest.current++;
+    setSessions(previous=>previous.filter(session=>session.id!==id));
+    if(activeSessionId.current===id){
+      activeSessionId.current=null;
+      participantRequest.current++;participantRevision.current++;
+      setParticipants([]);setParticipantSummarySource(null);
+      setCurrent(previous=>previous?.id===id?null:previous);
+    }
+  };
   const registrationNotice=(message:string)=>{if(canManageRegistration())setNotice(message);};
   const currentParticipants=participants.filter(person=>person.sessionId===current?.id);
   const participantsReady=participantSummarySource?.sessionId===currentId&&participantSummarySource.version===accessVersion;
   const workSessionGroups=effectivePage==='registration'?null:groupSessionsByDate(sessions,taiwanToday());
   const labels:Record<WorkPage,string>={registration:'健檢報到站',console:'超音波控制台',room:'超音波診間'};
   return <Shell room={effectivePage==='room'} navigation={<nav className="system-navigation" aria-label="工作站導覽">
-    {allowedPages.map(value=><button key={value} className={effectivePage===value?'is-active':''} onClick={()=>{if(canUsePage(access.permissions,value))setPage(value);}}>{labels[value]}</button>)}
+    {allowedPages.map(value=><button key={value} className={effectivePage===value?'is-active':''} onClick={()=>{if(canUsePage(access.permissions,value)){batchRegistration.current=value==='registration';setPage(value);}}}>{labels[value]}</button>)}
   </nav>} header={header}>
     {notice&&<Notice text={notice} clear={()=>setNotice('')}/>}
     {workSessionGroups&&<label className="mb-3 flex flex-wrap items-center gap-2 text-sm font-bold text-slate-700">
@@ -237,7 +257,7 @@ export default function App(){
         </optgroup>)}
       </select>
     </label>}
-    {effectivePage==='registration'?<Registration authId={auth.user.id} participantRevision={participantRevision} sessions={sessions} current={current} participants={currentParticipants} participantsReady={participantsReady} canManageSession={canManageSession} onSelect={selectSession} onCreated={async session=>{
+    {effectivePage==='registration'?<Registration key={auth.user.id} authId={auth.user.id} participantRevision={participantRevision} sessions={sessions} current={current} participants={currentParticipants} participantsReady={participantsReady} canManageSession={canManageSession} canRunBatch={canRunBatch} onBatchDeleted={batchSessionDeleted} onBatchRefresh={reloadSessions} onSelect={selectSession} onCreated={async session=>{
       if(!canManageRegistration())return;
       await reloadSessions();
       if(!canManageRegistration())return;
@@ -254,8 +274,10 @@ function Shell({children,header,navigation,room=false}:{children:React.ReactNode
 function Notice({text,clear}:{text:string;clear:()=>void}){return <div role="status" className="mb-4 flex justify-between rounded-xl border border-teal-200 bg-teal-50 p-4 text-teal-900"><span>{text}</span><button aria-label="關閉訊息" className="font-bold" onClick={clear}>×</button></div>}
 function Login({onLogin,busy}:{onLogin:(email:string,password:string)=>Promise<void>;busy:boolean}){const[email,setEmail]=useState('');const[password,setPassword]=useState('');const[error,setError]=useState('');return <div className="mx-auto mt-10 max-w-md rounded-2xl bg-white p-6 shadow-sm"><Title title="工作人員登入" subtitle="請使用受管理的 Supabase Auth 工作人員帳號。"/><form onSubmit={async e=>{e.preventDefault();setError('');try{await onLogin(email,password);}catch(reason){setError(friendlyError(reason));}}} className="space-y-4"><label className="block"><span className="label">Email</span><input className="input" type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></label><label className="block"><span className="label">Password</span><input className="input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>{error&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}<button disabled={busy||!isSupabaseConfigured} className="primary w-full disabled:opacity-40">{busy?'登入中…':'登入'}</button></form></div>}
 
-function Registration({authId,participantRevision,sessions,current,participants,participantsReady,canManageSession,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;participantRevision:{current:number};sessions:Session[];current:Session|null;participants:Participant[];participantsReady:boolean;canManageSession:(id:string)=>boolean;onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(message:string,refreshTarget?:Session)=>Promise<void>;setNotice:(s:string)=>void}){
+function Registration({authId,participantRevision,sessions,current,participants,participantsReady,canManageSession,canRunBatch,onBatchDeleted,onBatchRefresh,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;participantRevision:{current:number};sessions:Session[];current:Session|null;participants:Participant[];participantsReady:boolean;canManageSession:(id:string)=>boolean;canRunBatch:()=>boolean;onBatchDeleted:(id:string)=>void;onBatchRefresh:()=>Promise<void>;onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(message:string,refreshTarget?:Session)=>Promise<void>;setNotice:(s:string)=>void}){
   const[view,setView]=useState<'work'|'sessions'|'roster'>('work');const[date,setDate]=useState(taiwanToday);const[company,setCompany]=useState('');const[roomCount,setRoomCount]=useState(DEFAULT_ROOM_COUNT);const[workflowMode,setWorkflowMode]=useState<WorkflowMode>('standard');const[busy,setBusy]=useState(false);const[manage,setManage]=useState<Session|null>(null);const simple=isSimpleSession(current);
+  const[batchTargets,setBatchTargets]=useState<Session[]|null>(null);
+  const closeBatch=useCallback(()=>setBatchTargets(null),[]);
   const dateInput=useRef<HTMLInputElement>(null);
   const copySessionSettings=()=>{
     if(!current||busy)return;
@@ -271,7 +293,9 @@ function Registration({authId,participantRevision,sessions,current,participants,
     <div className="mx-auto grid max-w-4xl items-start gap-5 lg:grid-cols-2">
       <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><h3 className="text-lg font-black">建立今日場次</h3><label className="block"><span className="label">公司名稱</span><input className="input" value={company} onChange={e=>setCompany(e.target.value)}/></label><label className="block"><span className="label">健檢日期</span><input ref={dateInput} type="date" className="input" value={date} onChange={e=>setDate(e.target.value)}/></label><WorkflowModeField value={workflowMode} onChange={setWorkflowMode} disabled={busy}/><RoomCountField value={roomCount} onChange={setRoomCount} disabled={busy}/><button disabled={busy||!company.trim()||!date||!isValidRoomCount(roomCount)} className="primary w-full disabled:opacity-40" onClick={async()=>{setBusy(true);try{await onCreated(await createSession(company,date,authId,roomCount,workflowMode));setCompany('');setRoomCount(DEFAULT_ROOM_COUNT);setWorkflowMode('standard');}catch(e){setNotice(friendlyError(e));}finally{setBusy(false);}}}>建立場次</button></div>
       <div className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">
-        <SessionList sessions={sessions} current={current} onSelect={onSelect}/>
+        <SessionList sessions={sessions} current={current} onSelect={onSelect} onBatch={targets=>{
+          if(!busy&&!manage&&targets.length&&canRunBatch())setBatchTargets(open=>open??targets);
+        }}/>
         {current&&<div className="space-y-4 break-words border-t border-slate-200 pt-4" aria-label="當前選取場次">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-lg font-black">當前選取場次</h3>
@@ -290,6 +314,8 @@ function Registration({authId,participantRevision,sessions,current,participants,
         </div>}
       </div>
     </div>
+    {batchTargets&&<BatchDeleteDialog targets={batchTargets} userId={authId} canRun={canRunBatch}
+      onCloudDeleted={onBatchDeleted} onRefresh={onBatchRefresh} onNotice={setNotice} onClose={closeBatch}/>}
     {manage&&<SessionManager key={manage.id} session={current?.id===manage.id?current:manage}
       participants={current?.id===manage.id&&participantsReady?participants:null} canStart={()=>canManageSession(manage.id)}
       onClose={()=>setManage(null)}

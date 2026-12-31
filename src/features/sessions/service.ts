@@ -22,6 +22,18 @@ export async function listSessions(){
   return rows.map(mapSession);
 }
 
+/** Read the current state of one confirmed batch target, including closed rows. */
+export async function getSessionForBatchDelete(sessionId:string):Promise<Session|null>{
+  const {data,error}=await requireSupabase().from('health_sessions').select(sessionColumns).eq('id',sessionId).maybeSingle();
+  if(error)throw error;
+  if(!data)return null;
+  const row=data as SessionRow;
+  if(row.id!==sessionId||typeof row.session_date!=='string'||typeof row.company_name!=='string'||!['active','closing','closed'].includes(row.status)){
+    throw new Error('無法確認目前的場次資料。');
+  }
+  return mapSession(row);
+}
+
 export async function createSession(companyName:string,sessionDate:string,userId:string,roomCount=DEFAULT_ROOM_COUNT,workflowMode:WorkflowMode='standard'){
   validateRoomCount(roomCount);
   if(!isValidWorkflowMode(workflowMode))throw new Error('場次模式必須為標準模式或簡易模式。');
