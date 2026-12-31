@@ -1,6 +1,6 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 
-const remote=vi.hoisted(()=>({from:vi.fn(),select:vi.fn(),insert:vi.fn(),single:vi.fn(),neq:vi.fn(),order:vi.fn(),rpc:vi.fn()}));
+const remote=vi.hoisted(()=>({from:vi.fn(),select:vi.fn(),insert:vi.fn(),single:vi.fn(),neq:vi.fn(),order:vi.fn(),range:vi.fn(),rpc:vi.fn()}));
 vi.mock('../lib/supabase',()=>({requireSupabase:()=>({from:remote.from,rpc:remote.rpc})}));
 
 import {createSession,listSessions,updateSessionRoomCount} from '../features/sessions/service';
@@ -16,6 +16,7 @@ describe('場次診間數量資料與更新',()=>{
     remote.insert.mockReturnValue({select:remote.select});
     remote.select.mockReturnValue({single:remote.single,neq:remote.neq});
     remote.neq.mockReturnValue({order:remote.order});
+    remote.order.mockReturnValue({order:remote.order,range:remote.range});
     remote.single.mockResolvedValue({data:sessionRow,error:null});
     remote.rpc.mockResolvedValue({data:sessionRow,error:null});
   });
@@ -41,10 +42,13 @@ describe('場次診間數量資料與更新',()=>{
   });
 
   it('查詢包含room_count，null及missing舊場次用4，已設定歷史數量保留',async()=>{
-    remote.order.mockReturnValueOnce({order:remote.order}).mockResolvedValueOnce({data:[{...sessionRow,room_count:null},{...sessionRow,room_count:undefined},{...sessionRow,id:'historical',session_date:'2025-10-07',room_count:7}],error:null});
+    remote.range.mockResolvedValueOnce({data:[{...sessionRow,room_count:null},{...sessionRow,id:'missing-count',room_count:undefined},{...sessionRow,id:'historical',session_date:'2025-10-07',room_count:7}],count:3,error:null});
     const sessions=await listSessions();
     expect(sessions.map(session=>session.roomCount)).toEqual([DEFAULT_ROOM_COUNT,DEFAULT_ROOM_COUNT,7]);
-    expect(remote.select).toHaveBeenCalledWith('id,session_date,company_name,status,room_count,workflow_mode');
+    expect(remote.select).toHaveBeenCalledWith('id,session_date,company_name,status,room_count,workflow_mode',{count:'exact'});
+    expect(remote.neq).toHaveBeenCalledWith('status','closed');
+    expect(remote.order.mock.calls).toEqual([['session_date',{ascending:false}],['created_at',{ascending:false}],['id']]);
+    expect(remote.range).toHaveBeenCalledExactlyOnceWith(0,999);
   });
 
   it.each([6,4])('增加或安全減少至%s間透過單一原子RPC並使用返回的場次資料',async roomCount=>{

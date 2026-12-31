@@ -162,7 +162,7 @@ describe('標準模式每日排程卡片操作',()=>{
     upload.mockResolvedValueOnce({inserted:2,skipped:0});
     await click(button('確認並上傳今日排程'));
     await until(()=>onUploaded.mock.calls.length===1);
-    expect(upload).toHaveBeenCalledExactlyOnceWith(session.id,rows);
+    expect(upload).toHaveBeenCalledExactlyOnceWith(session.id,rows,expect.any(Function));
     const saved=await database.getPreparedUpload(session.id);
     expect(saved).toMatchObject({lastUploadedCount:2,uploadedPreparedSignature:preparedScheduleSignature(rows)});
     expect(saved?.lastUploadedAt).toBeTruthy();
@@ -359,7 +359,7 @@ describe('標準模式每日排程卡片操作',()=>{
     upload.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
     await click(button('確認並上傳今日排程'));
     expect(window.confirm).toHaveBeenCalledWith('此版本將上傳至雲端，但不包含身分證。確定繼續？');
-    expect(upload).toHaveBeenCalledWith(session.id,[prepared]);
+    expect(upload).toHaveBeenCalledWith(session.id,[prepared],expect.any(Function));
     expect(button('確認並上傳今日排程').disabled).toBe(true);
     expect(button('匯出整理後 Excel').disabled).toBe(false);
     await click(button('確認並上傳今日排程'));

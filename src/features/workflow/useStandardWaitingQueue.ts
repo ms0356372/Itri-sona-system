@@ -5,15 +5,19 @@ import {createRefreshCoalescer,type RefreshCoalescer} from '../sync/refresh';
 import {getStandardWaitingQueue} from './service';
 
 type QueueState={sessionId:string|null;version:number;ranks:ReadonlyMap<string,number>|undefined;loading:boolean;error:string};
-type QueueInput={sessionId:string|null;signature:string;version:number};
+type QueueInput={sessionId:string|null;signature:string;version:number;waitingIds:readonly string[]};
 
 export function useStandardWaitingQueue(sessionId:string|null,simple:boolean,participants:Participant[]){
   const scope=simple?null:sessionId;
-  const signature=JSON.stringify(participants.filter(person=>person.sessionId===scope).map(person=>[
+  const scoped=participants.filter(person=>person.sessionId===scope);
+  const signature=JSON.stringify(scoped.map(person=>[
     person.id,person.status,person.checkedInAt,person.checkinSequence,person.promotedAt,person.groupCode,person.slot,person.sequence,person.checkinNo,
   ]).sort((left,right)=>String(left[0]).localeCompare(String(right[0]))));
-  const input=useRef<QueueInput>({sessionId:scope,signature,version:0});
-  if(input.current.sessionId!==scope||input.current.signature!==signature)input.current={sessionId:scope,signature,version:input.current.version+1};
+  const waitingIds=scoped.filter(person=>person.status==='等候中').map(person=>person.id);
+  const input=useRef<QueueInput>({sessionId:scope,signature,version:0,waitingIds});
+  if(input.current.sessionId!==scope||input.current.signature!==signature){
+    input.current={sessionId:scope,signature,version:input.current.version+1,waitingIds};
+  }
   const[state,setState]=useState<QueueState>({sessionId:null,version:-1,ranks:undefined,loading:false,error:''});
   const controller=useRef<{sessionId:string;signature:string;coalescer:RefreshCoalescer}|null>(null);
 
@@ -22,12 +26,17 @@ export function useStandardWaitingQueue(sessionId:string|null,simple:boolean,par
     let active=true;
     const load=async()=>{
       if(!active||input.current.sessionId!==scope)return;
-      const version=input.current.version;
+      const {version,waitingIds}=input.current;
       const current=()=>active&&input.current.sessionId===scope&&input.current.version===version;
       setState(old=>({sessionId:scope,version,ranks:old.sessionId===scope&&old.version===version?old.ranks:undefined,loading:true,error:''}));
       try{
         const ranks=await getStandardWaitingQueue(scope);
-        if(current())setState({sessionId:scope,version,ranks,loading:false,error:''});
+        if(!current())return;
+        if(ranks.size!==waitingIds.length||waitingIds.some(id=>!ranks.has(id))){
+          setState({sessionId:scope,version,ranks:undefined,loading:false,error:'候檢名單正在同步，順位尚未確認'});
+          return;
+        }
+        setState({sessionId:scope,version,ranks,loading:false,error:''});
       }catch(error){
         if(current())setState({sessionId:scope,version,ranks:undefined,loading:false,error:`候檢順位讀取失敗：${formatError(error)}`});
       }

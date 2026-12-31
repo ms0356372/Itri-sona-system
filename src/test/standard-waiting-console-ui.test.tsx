@@ -138,6 +138,7 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
   });
 
   it('非等候狀態不顯示提早安排操作或badge，原叫號仍正常',async()=>{
+    queue.mockResolvedValueOnce(new Map([['1',1]]));
     await render([person('1'),person('4',{status:'上廁所',promotedAt:'2026-10-16T01:00:00Z'})]);
     expect(button('提早安排',row('4'))).toBeUndefined();expect(button('取消提早安排',row('4'))).toBeUndefined();expect(row('4').textContent).not.toContain('提早安排');
     await click('叫號',row('1'));expect(callParticipant).toHaveBeenCalledExactlyOnceWith('1');expect(changed).toHaveBeenCalledTimes(1);
@@ -160,6 +161,15 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
     await act(async()=>{pending.resolve(defaultRanks());});expect(container.querySelector('[role="status"]')).toBeNull();expect(button('提早安排',row('4'))).toBeDefined();expect(names()).toEqual(['1','2','3','4','5']);
   });
 
+  it('候檢總數相同但成員異動時仍停用正式順位，完整名單同步後可重新排序',async()=>{
+    queue.mockResolvedValueOnce(new Map([['1',1],['2',2],['3',3],['4',4],['替換',5]]));
+    await render();
+    expect(names()).toEqual([]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('候檢名單正在同步，順位尚未確認');
+    await click('重試');
+    expect(names()).toEqual(['1','2','3','4','5']);
+  });
+
   it('順位更新失敗清除可操作的舊rank，顯示明確錯誤與重試',async()=>{
     await render();queue.mockRejectedValueOnce(new Error('network'));
     await act(async()=>{window.dispatchEvent(new Event('focus'));});await settle();
@@ -179,6 +189,39 @@ describe('標準控制台提早安排與共用伺服器順位',()=>{
     }
     await click('叫號',row('1'));expect(callParticipant).toHaveBeenCalledExactlyOnceWith('1');
     await act(async()=>{select.value='priority';select.dispatchEvent(new Event('change',{bubbles:true}));});expect(names()).toEqual(['examining','called']);
+  });
+
+  it('順位集合不符時，手動排序與搜尋仍能取消已提早安排者',async()=>{
+    const mismatch=new Map([['1',1],['2',2],['3',3],['4',4],['foreign',5]]);
+    queue.mockResolvedValue(mismatch);
+    const rows=defaultRows().map(item=>item.id==='4'?{...item,promotedAt:'2026-10-16T00:00:01Z'}:item);
+    await render(rows);
+    expect(names()).toEqual([]);
+    await changeSelect(container.querySelector<HTMLSelectElement>('select[aria-label="排序"]')!,'queue');
+    expect(button('提早安排',row('5'))).toBeUndefined();
+    await search('A4');
+    expect(names()).toEqual(['4']);
+    await click('取消提早安排',row('4'));
+    expect(cancelPromotedParticipant).toHaveBeenCalledExactlyOnceWith('4');
+    expect(promoteWaitingParticipant).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(queue).toHaveBeenCalledTimes(2);
+  });
+
+  it('舊取消操作在離開等候、切場或控制台卸載後失效',async()=>{
+    const rows=defaultRows().map(item=>item.id==='4'?{...item,promotedAt:'2026-10-16T00:00:01Z'}:item);
+    await render(rows);
+    const cancel=button('取消提早安排',row('4'))!;
+    const props=Object.keys(cancel).find(key=>key.startsWith('__reactProps$'))!;
+    const stale=(Reflect.get(cancel,props) as {onClick:()=>void}).onClick;
+    await render(rows.map(item=>item.id==='4'?{...item,status:'已叫號'}:item));
+    await act(async()=>stale());
+    await render(rows,{...session,id:'next'});
+    await act(async()=>stale());
+    await render(rows);
+    await act(async()=>root.render(null));
+    await act(async()=>stale());
+    expect(cancelPromotedParticipant).not.toHaveBeenCalled();
   });
 
   it('同ID的人員排序欄位連續變動合併成一次queue刷新',async()=>{

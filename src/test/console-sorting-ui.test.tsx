@@ -15,7 +15,7 @@ vi.mock('../lib/supabase',()=>({requireSupabase:()=>({
   channel:()=>{const channel={on:(_event:string,_filter:unknown,handler:(payload:CloudPayload)=>void)=>{realtime.handlers.push(handler);return channel;},subscribe:()=>channel};return channel;},
   removeChannel:vi.fn(),rpc:realtime.rpc,
 })}));
-vi.mock('../features/workflow/service',()=>({getStandardWaitingQueue:vi.fn(async()=>new Map<string,number>())}));
+vi.mock('../features/workflow/service',()=>({getStandardWaitingQueue:vi.fn()}));
 vi.mock('../features/console/service',()=>({callParticipant:vi.fn(),updateWaitingStatus:vi.fn(),promoteWaitingParticipant:vi.fn(),cancelPromotedParticipant:vi.fn()}));
 vi.mock('../features/examination/service',async importOriginal=>({...await importOriginal<typeof import('../features/examination/service')>(),listExaminations:vi.fn(),enqueueAdditionalExamination:vi.fn()}));
 vi.mock('../features/room/useRoomStates',()=>({useRoomStates:vi.fn()}));
@@ -35,6 +35,7 @@ function setRooms(roomCount=4,syncedRoomCount?:number){
   vi.mocked(useRoomStates).mockReturnValue({rooms:getRoomIds(roomCount).map(roomId=>({sessionId:session.id,roomId,status:'idle',updatedAt:null})),loading:false,error:'',refresh:vi.fn(async()=>{}),acceptRoom:vi.fn(),...(syncedRoomCount===undefined?{}:{roomCount:syncedRoomCount})});
 }
 async function render(participants:Participant[],current:Session|null=session){
+  vi.mocked(getStandardWaitingQueue).mockResolvedValue(new Map(participants.filter(person=>person.status==='等候中').sort((a,b)=>Number(a.checkinNo?.slice(1))-Number(b.checkinNo?.slice(1))).map((person,i)=>[person.id,i+1])));
   await act(async()=>{root.render(<UltrasoundConsole current={current} participants={participants} participantsReady={true} onChanged={changed} onError={errors} canRoom/>);});
 }
 function names(){return Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr')).flatMap(row=>{const name=row.querySelector('b')?.textContent;return name?[name]:[];});}

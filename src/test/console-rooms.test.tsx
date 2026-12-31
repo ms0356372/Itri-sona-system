@@ -4,6 +4,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {UltrasoundConsole} from '../features/console/Console';
 import {callParticipant,updateWaitingStatus} from '../features/console/service';
 import {enqueueAdditionalExamination,listExaminations} from '../features/examination/service';
+import {getStandardWaitingQueue} from '../features/workflow/service';
 import {useRoomStates} from '../features/room/useRoomStates';
 import {getRoomIds} from '../features/room/status';
 import type {Examination,Participant,RoomState,Session} from '../types';
@@ -11,7 +12,7 @@ import type {Examination,Participant,RoomState,Session} from '../types';
 type CloudPayload={eventType:string;new:Record<string,unknown>;old:Record<string,unknown>};
 const realtime=vi.hoisted(()=>({handlers:[] as Array<(payload:CloudPayload)=>void>}));
 vi.mock('../lib/supabase',()=>({requireSupabase:()=>({channel:()=>{const channel={on:(_event:string,_filter:unknown,handler:(payload:CloudPayload)=>void)=>{realtime.handlers.push(handler);return channel;},subscribe:()=>channel};return channel;},removeChannel:vi.fn()})}));
-vi.mock('../features/workflow/service',()=>({getStandardWaitingQueue:vi.fn(async()=>new Map<string,number>())}));
+vi.mock('../features/workflow/service',()=>({getStandardWaitingQueue:vi.fn()}));
 vi.mock('../features/console/service',()=>({callParticipant:vi.fn(),updateWaitingStatus:vi.fn(),promoteWaitingParticipant:vi.fn(),cancelPromotedParticipant:vi.fn()}));
 vi.mock('../features/examination/service',async importOriginal=>({...await importOriginal<typeof import('../features/examination/service')>(),listExaminations:vi.fn(),enqueueAdditionalExamination:vi.fn()}));
 vi.mock('../features/room/useRoomStates',()=>({useRoomStates:vi.fn()}));
@@ -39,6 +40,7 @@ async function until(condition:()=>boolean){
   throw new Error('診間狀態未在預期時間更新。');
 }
 async function render(participants:Participant[]=[],current:Session|null=session,canRoom=true){
+  vi.mocked(getStandardWaitingQueue).mockResolvedValue(new Map(participants.filter(person=>person.status==='等候中').map((person,i)=>[person.id,i+1])));
   await act(async()=>{root.render(<UltrasoundConsole current={current} participants={participants} participantsReady={true} onChanged={changed} onError={errors} canRoom={canRoom}/>);});
 }
 function button(label:string){return Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(element=>element.textContent===label);}
@@ -345,11 +347,38 @@ describe('超音波控制台診間狀態',()=>{
     expect(list).toHaveBeenCalledTimes(1);expect(roomCell()).toBe('—');
   });
 
-  it('初次讀取中的未知DELETE不增加查詢，延遲回覆也不會復活已刪除exam',async()=>{
+  it('初次回覆含已刪除輪次時重新讀取，重讀失敗不使用部分輪次推算追加項目',async()=>{
     let resolve!:(rounds:Examination[])=>void;list.mockImplementationOnce(()=>new Promise<Examination[]>(accept=>{resolve=accept;}));
-    await render([person()]);await emitExamination('', 'exam-1','DELETE');
-    await act(async()=>{resolve([examination()]);});await flushRealtime();
-    expect(list).toHaveBeenCalledTimes(1);expect(roomCell()).toBe('—');
+    list.mockRejectedValueOnce(new Error('虛構輪次重讀失敗'));
+    await render([person({status:'已完成'})]);await emitExamination('', 'exam-1','DELETE');
+    expect(list).toHaveBeenCalledTimes(1);
+    await act(async()=>{resolve([examination(),examination({id:'retained',status:'completed',itemCount:2})]);});await flushRealtime();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(rowFor('王小明').cells[7].textContent).toBe('未確認');
+    expect(button('追加檢查')?.disabled).toBe(true);
+    expect(errors).toHaveBeenCalledWith('虛構輪次重讀失敗');
+  });
+
+  it('追加送出後使較早的讀取失效，即使沒有收到 examination Realtime',async()=>{
+    const first=examination({status:'completed',actualItems:['腹部超音波'],itemCount:1});
+    const fresh=examination({id:'second',status:'waiting',roundNo:2,selectedItems:['甲狀腺超音波']});
+    let resolveOld!:(rows:Examination[])=>void;
+    let resolveNew!:(rows:Examination[])=>void;
+    list.mockResolvedValueOnce([first])
+      .mockImplementationOnce(()=>new Promise<Examination[]>(resolve=>{resolveOld=resolve;}))
+      .mockImplementationOnce(()=>new Promise<Examination[]>(resolve=>{resolveNew=resolve;}));
+    await render([person({status:'已完成',plannedItems:['腹部超音波','甲狀腺超音波']})]);
+    await click('追加檢查');
+    await act(async()=>window.dispatchEvent(new Event('focus')));await flushRealtime();
+    expect(list).toHaveBeenCalledTimes(2);
+    await click('加入等候');
+    expect(rowFor('王小明').cells[7].textContent).toBe('未確認');
+    await act(async()=>resolveOld([{...first,itemCount:4}]));
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(rowFor('王小明').cells[7].textContent).toBe('未確認');
+    await act(async()=>resolveNew([first,fresh]));
+    expect(rowFor('王小明').cells[7].textContent).toBe('1 件');
+    expect(rowFor('王小明').textContent).toContain('追加甲狀腺超音波');
   });
 
   it('叫號與等待狀態操作不重抓exam，追加檢查action與RT共享一次立即刷新',async()=>{

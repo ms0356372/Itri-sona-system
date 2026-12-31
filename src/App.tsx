@@ -61,6 +61,7 @@ export default function App(){
   const roomClaims=useRoomClaims(leaseSession?.id??null,leaseSession?.roomCount,localStorage.getItem('itri-ultrasound-room'));
   const sessionRequest=useRef(0);
   const participantRequest=useRef(0);
+  const participantRevision=useRef(0);
   const authRequest=useRef(0);
   const activeSessionId=useRef(current?.id??null);activeSessionId.current=current?.id??null;
   const participantIds=useRef<ReadonlySet<string>>(new Set());
@@ -87,19 +88,25 @@ export default function App(){
       setSessions(values);
       setCurrent(previous=>values.find(x=>x.id===previous?.id)??values.find(x=>x.id===leaseContext.current?.session.id)??values.find(x=>x.id===localStorage.getItem('itri-current-session'))??defaultWorkSession(values,taiwanToday()));
     }catch(error){
-      if(context.version===workAccess.current.version&&workAccess.current.ready)throw error;
+      if(context.version===workAccess.current.version&&workAccess.current.ready&&request===sessionRequest.current)throw error;
     }
   },[]);
   const reloadSessions=useCallback(async()=>{
     const context=workAccess.current;
     const scope=sessionRefresh.current;
-    if(context.ready&&scope?.version===context.version)await scope.controller.refresh(true);
+    if(context.ready&&scope?.version===context.version){
+      sessionRequest.current++;
+      await scope.controller.refresh(true);
+    }
   },[]);
   const reloadParticipants=useCallback(async(session?:Session|null)=>{
     const context=workAccess.current;
     const scope=participantRefresh.current;
     const id=session===undefined?activeSessionId.current:session?.id??null;
-    if(context.ready&&scope?.version===context.version&&scope.sessionId===id&&id===activeSessionId.current)await scope.controller.refresh(true);
+    if(context.ready&&scope?.version===context.version&&scope.sessionId===id&&id===activeSessionId.current){
+      participantRequest.current++;participantRevision.current++;
+      await scope.controller.refresh(true);
+    }
   },[]);
 
   useEffect(()=>{
@@ -126,7 +133,10 @@ export default function App(){
     const scope={version:accessVersion,controller:createRefreshCoalescer(readSessions)};
     sessionRefresh.current=scope;
     const showError=(error:unknown)=>{if(workAccess.current.ready&&workAccess.current.version===scope.version)setNotice(friendlyError(error));};
-    const refresh=(invalidate=true)=>void scope.controller.schedule(invalidate).catch(showError);
+    const refresh=(invalidate=true)=>{
+      if(invalidate)sessionRequest.current++;
+      void scope.controller.schedule(invalidate).catch(showError);
+    };
     const unsubscribe=subscribeSessions(()=>refresh(),status=>{if(status==='SUBSCRIBED')refresh(false);});
     void scope.controller.refresh().catch(showError);
     return()=>{unsubscribe();scope.controller.dispose();if(sessionRefresh.current===scope)sessionRefresh.current=null;};
@@ -138,32 +148,46 @@ export default function App(){
     // PK-only DELETE events can precede the first list response. Tombstones
     // prevent that response from restoring a deleted participant.
     const deletedIds=new Set<string>();
+    let active=true;
     const scope={version,sessionId:currentId,controller:createRefreshCoalescer(async()=>{
-      if(!workAccess.current.ready||version!==workAccess.current.version||currentId!==activeSessionId.current)return;
+      if(!active||!workAccess.current.ready||version!==workAccess.current.version||currentId!==activeSessionId.current)return;
       const request=++participantRequest.current;
+      const isCurrent=()=>active&&workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current;
       try{
-        const values=await listParticipants(currentId);
-        if(workAccess.current.ready&&version===workAccess.current.version&&request===participantRequest.current&&currentId===activeSessionId.current){
-          setParticipants(values.filter(person=>!deletedIds.has(person.id)));
-          setParticipantSummarySource({sessionId:currentId,version});
+        let values=await listParticipants(currentId);
+        if(!isCurrent())return;
+        if(values.some(person=>deletedIds.has(person.id))){
+          setParticipantSummarySource(null);
+          values=await listParticipants(currentId);
+          if(!isCurrent())return;
+          if(values.some(person=>deletedIds.has(person.id)))throw new Error('受檢名單正在同步，請重新讀取。');
         }
+        setParticipants(values);
+        setParticipantSummarySource({sessionId:currentId,version});
       }catch(error){
-        if(version===workAccess.current.version&&workAccess.current.ready&&currentId===activeSessionId.current){
-          if(request===participantRequest.current)setParticipantSummarySource(null);
+        if(isCurrent()){
+          setParticipantSummarySource(null);
           throw error;
         }
       }
     })};
     participantRefresh.current=scope;
-    const showError=(error:unknown)=>{if(workAccess.current.ready&&version===workAccess.current.version&&currentId===activeSessionId.current)setNotice(friendlyError(error));};
-    const refresh=(invalidate=true)=>void scope.controller.schedule(invalidate).catch(showError);
+    const showError=(error:unknown)=>{if(active&&workAccess.current.ready&&version===workAccess.current.version&&currentId===activeSessionId.current)setNotice(friendlyError(error));};
+    const refresh=(invalidate=true)=>{
+      if(invalidate){participantRequest.current++;participantRevision.current++;}
+      void scope.controller.schedule(invalidate).catch(showError);
+    };
     const unsubscribe=subscribeParticipants(currentId,()=>refresh(),{
       getKnownParticipantIds:()=>participantIds.current,
       onDelete:id=>{deletedIds.add(id);},
       onStatus:status=>{if(status==='SUBSCRIBED')refresh(false);},
     });
     void scope.controller.refresh().catch(showError);
-    return()=>{unsubscribe();scope.controller.dispose();if(participantRefresh.current===scope)participantRefresh.current=null;};
+    return()=>{
+      active=false;
+      unsubscribe();scope.controller.dispose();
+      if(participantRefresh.current===scope)participantRefresh.current=null;
+    };
   },[access.ready,userId,accessVersion,currentId]);
   useEffect(()=>{if(access.ready&&currentId)localStorage.setItem('itri-current-session',currentId);},[access.ready,currentId]);
 
@@ -213,7 +237,7 @@ export default function App(){
         </optgroup>)}
       </select>
     </label>}
-    {effectivePage==='registration'?<Registration authId={auth.user.id} sessions={sessions} current={current} participants={currentParticipants} participantsReady={participantsReady} canManageSession={canManageSession} onSelect={selectSession} onCreated={async session=>{
+    {effectivePage==='registration'?<Registration authId={auth.user.id} participantRevision={participantRevision} sessions={sessions} current={current} participants={currentParticipants} participantsReady={participantsReady} canManageSession={canManageSession} onSelect={selectSession} onCreated={async session=>{
       if(!canManageRegistration())return;
       await reloadSessions();
       if(!canManageRegistration())return;
@@ -222,7 +246,7 @@ export default function App(){
       if(!canManageRegistration())return;await reloadSessions();if(!canManageRegistration())return;
       if(refreshTarget)await reloadParticipants(refreshTarget);
       registrationNotice(message);
-    }} setNotice={registrationNotice}/>:effectivePage==='console'?<UltrasoundConsole canRoom={access.permissions?.canRoom===true} current={current} participants={currentParticipants} participantsReady={participantsReady} onChanged={()=>reloadParticipants(current)} onError={message=>setNotice('操作失敗：'+friendlyError(message))}/>:<UltrasoundRoom current={current} participants={currentParticipants} claimState={roomClaims} onChanged={()=>reloadParticipants(current)}/>}
+    }} setNotice={registrationNotice}/>:effectivePage==='console'?<UltrasoundConsole canRoom={access.permissions?.canRoom===true} current={current} participants={currentParticipants} participantsReady={participantsReady} onChanged={()=>reloadParticipants(current)} onError={message=>setNotice('操作失敗：'+friendlyError(message))}/>:<UltrasoundRoom current={current} participants={currentParticipants} participantsReady={participantsReady} claimState={roomClaims} onChanged={()=>reloadParticipants(current)}/>}
   </Shell>;
 }
 
@@ -230,7 +254,7 @@ function Shell({children,header,navigation,room=false}:{children:React.ReactNode
 function Notice({text,clear}:{text:string;clear:()=>void}){return <div role="status" className="mb-4 flex justify-between rounded-xl border border-teal-200 bg-teal-50 p-4 text-teal-900"><span>{text}</span><button aria-label="關閉訊息" className="font-bold" onClick={clear}>×</button></div>}
 function Login({onLogin,busy}:{onLogin:(email:string,password:string)=>Promise<void>;busy:boolean}){const[email,setEmail]=useState('');const[password,setPassword]=useState('');const[error,setError]=useState('');return <div className="mx-auto mt-10 max-w-md rounded-2xl bg-white p-6 shadow-sm"><Title title="工作人員登入" subtitle="請使用受管理的 Supabase Auth 工作人員帳號。"/><form onSubmit={async e=>{e.preventDefault();setError('');try{await onLogin(email,password);}catch(reason){setError(friendlyError(reason));}}} className="space-y-4"><label className="block"><span className="label">Email</span><input className="input" type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></label><label className="block"><span className="label">Password</span><input className="input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>{error&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}<button disabled={busy||!isSupabaseConfigured} className="primary w-full disabled:opacity-40">{busy?'登入中…':'登入'}</button></form></div>}
 
-function Registration({authId,sessions,current,participants,participantsReady,canManageSession,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;sessions:Session[];current:Session|null;participants:Participant[];participantsReady:boolean;canManageSession:(id:string)=>boolean;onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(message:string,refreshTarget?:Session)=>Promise<void>;setNotice:(s:string)=>void}){
+function Registration({authId,participantRevision,sessions,current,participants,participantsReady,canManageSession,onSelect,onCreated,onImported,onCheckedIn,onManaged,setNotice}:{authId:string;participantRevision:{current:number};sessions:Session[];current:Session|null;participants:Participant[];participantsReady:boolean;canManageSession:(id:string)=>boolean;onSelect:(id:string)=>void;onCreated:(s:Session)=>Promise<void>;onImported:(s:string)=>Promise<void>;onCheckedIn:()=>Promise<void>;onManaged:(message:string,refreshTarget?:Session)=>Promise<void>;setNotice:(s:string)=>void}){
   const[view,setView]=useState<'work'|'sessions'|'roster'>('work');const[date,setDate]=useState(taiwanToday);const[company,setCompany]=useState('');const[roomCount,setRoomCount]=useState(DEFAULT_ROOM_COUNT);const[workflowMode,setWorkflowMode]=useState<WorkflowMode>('standard');const[busy,setBusy]=useState(false);const[manage,setManage]=useState<Session|null>(null);const simple=isSimpleSession(current);
   const dateInput=useRef<HTMLInputElement>(null);
   const copySessionSettings=()=>{
@@ -241,7 +265,7 @@ function Registration({authId,sessions,current,participants,participantsReady,ca
     setDate('');
     dateInput.current?.focus();
   };
-  if(view==='roster')return <section><ManagementHeader title="名單管理" onBack={()=>setView('work')}/>{current?<RosterManager key={current.id} current={current} participants={participants} onUploaded={onImported} setNotice={setNotice}/>:<Empty text="請先到場次管理建立或選擇場次。"/>}</section>;
+  if(view==='roster')return <section><ManagementHeader title="名單管理" onBack={()=>setView('work')}/>{current?<RosterManager key={current.id} current={current} canUpload={()=>canManageSession(current.id)} participants={participants} onUploaded={onImported} setNotice={setNotice}/>:<Empty text="請先到場次管理建立或選擇場次。"/>}</section>;
   if(view==='sessions')return <section>
     <ManagementHeader title="場次管理" onBack={()=>setView('work')}/>
     <div className="mx-auto grid max-w-4xl items-start gap-5 lg:grid-cols-2">
@@ -258,7 +282,7 @@ function Registration({authId,sessions,current,participants,participantsReady,ca
             <p className="text-sm text-slate-600">僅帶入基本設定，不包含受檢者資料。</p>
           </div>
           <SessionRoomCountEditor key={current.id} session={current} onSaved={async updated=>{await onManaged(`超音波診間數量已更新為 ${getRoomCount(updated.roomCount)} 間。`);}}/>
-          <SessionExportPanel session={current} participants={participants} participantsReady={participantsReady} setNotice={setNotice}/>
+          <SessionExportPanel key={`export:${current.id}`} session={current} participantRevision={participantRevision} canStart={()=>canManageSession(current.id)} participants={participants} participantsReady={participantsReady} setNotice={setNotice}/>
           <section className="space-y-2">
             <h4 className="font-black">場次資料管理</h4>
             <button className="secondary w-full border-amber-400 text-amber-900" onClick={()=>setManage(open=>open??current)}><Settings size={18}/>{simple?'清除資料或刪除場次':'清除排程或刪除場次'}</button>
@@ -278,31 +302,40 @@ function Registration({authId,sessions,current,participants,participantsReady,ca
   </section>;
   return <section className="registration-workspace"><div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 className="text-2xl font-black">健檢報到站</h2><p className="mt-1 text-base font-bold text-teal-900">{current?`${current.companyName} ｜ ${current.sessionDate.replaceAll('-','/')} ｜ ${workflowModeLabels[getWorkflowMode(current)]}`:'請選擇工作場次'}</p></div><div className="flex gap-2"><button className="secondary" onClick={()=>setView('sessions')}><Settings size={18}/>場次管理</button><button className="secondary" onClick={()=>setView('roster')}><ClipboardList size={18}/>名單管理</button></div></div>{current&&<><div className="mb-3"><SessionProgressSummary session={current} participants={participants} participantsReady={participantsReady}/></div><RegistrationPreparationStatus key={authId} session={current}/><RoomStatusOverview sessionId={current.id} roomCount={current.roomCount}/></>}<WorkflowCheckin key={current?.id??'no-session'} current={current} participants={participants} onSuccess={onCheckedIn} setNotice={setNotice}/></section>
 }
-function SessionExportPanel({session,participants,participantsReady,setNotice}:{session:Session;participants:Participant[];participantsReady:boolean;setNotice:(message:string)=>void}){
+function SessionExportPanel({session,participants,participantsReady,canStart,participantRevision,setNotice}:{session:Session;participantRevision:{current:number};participants:Participant[];participantsReady:boolean;canStart:()=>boolean;setNotice:(message:string)=>void}){
   const[exporting,setExporting]=useState<'checkin'|'ultrasound'|null>(null);const report=buildCheckinReport(participants);const exportActive=useRef(true);const simple=isSimpleSession(session);
   const summary=participantsReady?cleanupSummary(participants):null;
   const count=(value:number)=>participantCount(participantsReady?value:undefined);
   useEffect(()=>{exportActive.current=true;return()=>{exportActive.current=false;};},[]);
   const run=async(kind:'checkin'|'ultrasound')=>{
+    const active=()=>exportActive.current&&canStart();
+    if(!active())return;
+    const revision=participantRevision.current;
+    const verifySnapshot=()=>{
+      if(participantRevision.current!==revision)throw new Error('受檢名單正在同步，請重新匯出。');
+    };
     setExporting(kind);
     try{
       const freshParticipants=await listParticipants(session.id);
-      if(!exportActive.current)return;
+      if(!active())return;
       if(kind==='checkin'){
         const {downloadCheckinReport}=await import('./features/export/sessionExport');
-        if(!exportActive.current)return;
+        if(!active())return;
+        verifySnapshot();
         downloadCheckinReport(session,freshParticipants);
         setNotice('今日報到狀況 Excel 已完成下載。');return;
       }
       const examinations=await listExaminations(freshParticipants.map(person=>person.id));
-      if(!exportActive.current)return;
+      if(!active())return;
+      verifySnapshot();
       if(!examinations.length){setNotice('此場次目前尚無超音波檢查紀錄。');return;}
       const {downloadUltrasoundReport}=await import('./features/export/sessionExport');
-      if(!exportActive.current)return;
+      if(!active())return;
+      verifySnapshot();
       downloadUltrasoundReport(session,freshParticipants,examinations);
       const inProgress=examinations.filter(item=>item.status==='in_progress').length;
       setNotice(inProgress?`今日超音波狀況 Excel 已完成下載；目前仍有 ${inProgress} 人檢查中，完成統計僅計入已完成檢查。`:'今日超音波狀況 Excel 已完成下載。');
-    }catch(error){if(exportActive.current)setNotice(`匯出失敗：${friendlyError(error)}`);}
+    }catch(error){if(active())setNotice(`匯出失敗：${friendlyError(error)}`);}
     finally{if(exportActive.current)setExporting(null);}
   };
   return <div className="space-y-4">

@@ -207,6 +207,23 @@ describe('超音波診間暫時離開',()=>{
     expect(roomSelector().value).toBe('');expect(button('暫時離開').disabled).toBe(true);expect(remote.roomExamination).not.toHaveBeenCalled();
   });
 
+  it.each(['切場','租約失效'] as const)('恢復查詢晚回覆時 %s 不會載入原診間受檢者',async change=>{
+    let resolveOld!:(value:Examination|null)=>void;
+    remote.roomExamination.mockImplementationOnce(()=>new Promise<Examination|null>(resolve=>{resolveOld=resolve;}));
+    await render();
+    expect(remote.roomExamination).toHaveBeenCalledExactlyOnceWith(session.id,'診間 1');
+    if(change==='切場')await render([],{...session,id:'different-session'});
+    else{
+      remote.claimOwned=false;remote.claimConfirmed=false;
+      await render();
+    }
+    await act(async()=>{resolveOld(examination());});
+    expect(container.querySelector('.room-patient')).toBeNull();
+    expect(container.textContent).not.toContain('完成檢查');
+    expect(remote.historyByEmployee).not.toHaveBeenCalled();
+    expect(remote.complete).not.toHaveBeenCalled();
+  });
+
   it('診間選擇器標示本機與其他設備，其他設備釋放後即可選擇且不顯示設備或帳號識別',async()=>{
     remote.otherClaims=['診間 2','診間 4'];
     await render([]);
@@ -670,8 +687,10 @@ describe('超音波診間暫時離開',()=>{
   });
 
   it('檢查中從本台離開與返回，恢復原輪次和醫師已選項目，沒有另開或完成檢查',async()=>{
-    remote.examination.mockResolvedValue(examination());
+    const running=examination();
+    remote.examination.mockResolvedValue(running);
     await render();await input(queryInput(),'A123456789');
+    remote.roomExamination.mockResolvedValue(running);
     updateRoom('診間 1','in_progress');await render();
     await click(button('暫時離開'));
     expect(button('完成檢查').disabled).toBe(true);expect(button('開始檢查').disabled).toBe(true);
@@ -753,7 +772,22 @@ describe('超音波診間暫時離開',()=>{
   it('簡易受檢者方案一般仍可手動選超音波、開始與完成，保留雲端時間及實際項目',async()=>{
     const simple={...session,workflowMode:'simple' as const};
     const person=participant({groupCode:null,slot:null,queueNumber:12,checkinNo:'12',plannedItems:['一般']});
-    remote.start.mockImplementationOnce(async()=>{updateRoom('診間 1','in_progress');return examination();});
+    remote.start.mockImplementationOnce(async()=>{
+      const running=examination();
+      remote.roomExamination.mockResolvedValue(running);
+      updateRoom('診間 1','in_progress');
+      return running;
+    });
+    remote.complete.mockImplementationOnce(async()=>{
+      const completed=examination({
+        status:'completed',completedAt:'2026-10-07T00:03:05Z',durationSeconds:65,
+        actualItems:['腹部超音波'],itemCount:1,
+      });
+      remote.roomExamination.mockResolvedValue(null);
+      remote.examinations.mockResolvedValue([completed]);
+      updateRoom('診間 1','idle');
+      return completed;
+    });
     await render([person],simple);await selectSimplePerson();
     expect(button('開始檢查').disabled).toBe(true);
     await click(button('腹部超音波'));await click(button('甲狀腺超音波'));
