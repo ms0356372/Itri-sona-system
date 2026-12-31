@@ -207,6 +207,23 @@ describe('超音波診間暫時離開',()=>{
     expect(roomSelector().value).toBe('');expect(button('暫時離開').disabled).toBe(true);expect(remote.roomExamination).not.toHaveBeenCalled();
   });
 
+  it.each(['切場','租約失效'] as const)('恢復查詢晚回覆時 %s 不會載入原診間受檢者',async change=>{
+    let resolveOld!:(value:Examination|null)=>void;
+    remote.roomExamination.mockImplementationOnce(()=>new Promise<Examination|null>(resolve=>{resolveOld=resolve;}));
+    await render();
+    expect(remote.roomExamination).toHaveBeenCalledExactlyOnceWith(session.id,'診間 1');
+    if(change==='切場')await render([],{...session,id:'different-session'});
+    else{
+      remote.claimOwned=false;remote.claimConfirmed=false;
+      await render();
+    }
+    await act(async()=>{resolveOld(examination());});
+    expect(container.querySelector('.room-patient')).toBeNull();
+    expect(container.textContent).not.toContain('完成檢查');
+    expect(remote.historyByEmployee).not.toHaveBeenCalled();
+    expect(remote.complete).not.toHaveBeenCalled();
+  });
+
   it('診間選擇器標示本機與其他設備，其他設備釋放後即可選擇且不顯示設備或帳號識別',async()=>{
     remote.otherClaims=['診間 2','診間 4'];
     await render([]);

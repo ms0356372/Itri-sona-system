@@ -29,6 +29,8 @@ for(let sample=1;sample<=samples;sample++){
     if(response.ok||label==='session-first'){
       assert.ok(response.ok);
       assert.equal(rows?.length,expected);
+    }else{
+      assert.equal(body.code,'57014');
     }
   }
 }
