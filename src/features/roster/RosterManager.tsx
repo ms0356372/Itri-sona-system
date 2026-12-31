@@ -22,19 +22,29 @@ const today=()=>new Date().toISOString().slice(0,10);
 type Props={current:Session;participants:Participant[];canUpload?:()=>boolean;onUploaded:(message:string)=>Promise<void>;setNotice:(message:string)=>void};
 type MasterImportPreview={rows:MasterPerson[];currentCount:number;summary:MasterUpdateSummary};
 const masterErrorMessage=(error:unknown)=>{if(error instanceof Error)return error.message;if(error&&typeof error==='object'&&'message' in error&&typeof error.message==='string')return error.message;if(typeof error==='string')return error;return '本機大名單儲存失敗，請稍後重試。';};
-// Keep a tab-scoped safety flag across re-entry or reload if the usual
-// metadata write fails. It contains no schedule, identity, or file data.
-const unsavedPendingChanges=new Set<string>();
+// The key identifies only a session. Its value identifies the import that owns the protection.
 const pendingChangeKey=(id:string)=>`itri-schedule-pending-unconfirmed:${id}`;
-function hasUnsavedPendingChanges(id:string){
-  if(unsavedPendingChanges.has(id))return true;
-  try{return sessionStorage.getItem(pendingChangeKey(id))==='1';}catch{return false;}
-}
-function markUnsavedPendingChanges(id:string,value:boolean){
-  if(value)unsavedPendingChanges.add(id);else unsavedPendingChanges.delete(id);
+function readPendingProtection(id:string){
+  const key=pendingChangeKey(id);
   try{
-    if(value)sessionStorage.setItem(pendingChangeKey(id),'1');else sessionStorage.removeItem(pendingChangeKey(id));
-  }catch{/* The in-memory flag still protects navigation in this page. */}
+    const stored=localStorage.getItem(key);
+    if(stored!==null)return stored;
+    return sessionStorage.getItem(key)==='1'?undefined:null;
+  }catch{return undefined;}
+}
+function preserveLegacyPendingProtection(id:string){
+  const key=pendingChangeKey(id);
+  try{
+    if(sessionStorage.getItem(key)!=='1')return;
+    if(localStorage.getItem(key)===null)localStorage.setItem(key,crypto.randomUUID());
+    sessionStorage.removeItem(key);
+  }catch{/* A remaining legacy flag still blocks output until storage is available. */}
+}
+function restorePendingProtection(id:string,owner:string,previous:string|null=null){
+  const key=pendingChangeKey(id);
+  if(localStorage.getItem(key)!==owner)return;
+  if(previous===null)localStorage.removeItem(key);
+  else localStorage.setItem(key,previous);
 }
 
 export function RosterManager({current,participants,canUpload,onUploaded,setNotice}:Props){
@@ -55,12 +65,14 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
 
   const preparedSignature=useMemo(()=>preparedScheduleSignature(prepared),[prepared]);
   const uploaded=uploadMetadata?.sessionId===current.id?uploadMetadata:null;
-  const pendingUnconfirmed=hasUnsavedPendingChanges(current.id);
+  const pendingProtection=simple?null:readPendingProtection(current.id);
+  const pendingUnconfirmed=pendingProtection!==null;
   const needsReupload=!!uploaded&&(uploaded.hasPendingChanges||uploaded.uploadedPreparedSignature!==preparedSignature||pending.length>0||pendingUnconfirmed);
   useLayoutEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
   const loadMaster=async()=>setMaster(await getCompanyMaster(current.companyName));
   useEffect(()=>{
     let cancelled=false;
+    if(!simple)preserveLegacyPendingProtection(current.id);
     setPending([]);setReplacement(null);setPrepared([]);setUploadMetadata(null);setBusy(false);setImportingFile(false);setMasterReadFailed(false);setError('');
     Promise.all([getCompanyMaster(current.companyName),simple?Promise.resolve([]):getPreparedSchedule(current.id),getCompanyMasterLockState(current.companyName),simple?Promise.resolve(null):getPreparedUpload(current.id)]).then(async([savedMaster,savedPrepared,savedLockState,savedUpload])=>{
       if(cancelled)return;
@@ -129,21 +141,53 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
       if(!dates.has(current.sessionDate))throw new Error(`檔案日期（${[...dates][0]||'空白'}）與目前場次（${current.sessionDate}）不一致。`);
       const result=matchRoster(master,daily);
       const numbered=result.ready.map((row,index)=>({...row,sequence:index+1}));
-      await replacePreparedSchedule(current.id,numbered);
       const hasPending=result.pending.length>0;
-      markUnsavedPendingChanges(current.id,hasPending);
-      if(isCurrent()){
-        setPrepared(numbered);setPending(result.pending);
-        setUploadMetadata(previous=>previous?.sessionId===current.id?{...previous,hasPendingChanges:hasPending}:null);
+      const sessionId=current.id;
+      const previousProtection=readPendingProtection(sessionId);
+      let owner:string|undefined;
+      if(hasPending){
+        try{
+          if(previousProtection===undefined)throw new Error();
+          owner=crypto.randomUUID();
+          localStorage.setItem(pendingChangeKey(sessionId),owner);
+        }catch{
+          throw new Error('無法保存待確認保護，本機排程未更新。請重新開啟名單管理後重試。');
+        }
       }
       try{
-        const savedUpload=await setPreparedUploadPendingChanges(current.id,hasPending);
-        markUnsavedPendingChanges(current.id,false);
+        await replacePreparedSchedule(sessionId,numbered);
+      }catch(error){
+        if(owner&&previousProtection!==undefined){
+          try{restorePendingProtection(sessionId,owner,previousProtection);}
+          catch{throw new Error('本機排程未更新，且無法還原待確認保護。請重新匯入每日排程。');}
+        }
+        throw error;
+      }
+      if(isCurrent()){
+        setPrepared(numbered);setPending(result.pending);
+        setUploadMetadata(previous=>previous?.sessionId===sessionId?{...previous,hasPendingChanges:hasPending}:null);
+      }
+      let protectionError='';
+      if(!hasPending&&typeof previousProtection==='string'){
+        try{restorePendingProtection(sessionId,previousProtection);}
+        catch{protectionError='排程已存於本機，但無法解除待確認保護。請重新匯入每日排程。';}
+      }
+      try{
+        const savedUpload=await setPreparedUploadPendingChanges(sessionId,hasPending);
+        const currentProtection=readPendingProtection(sessionId);
+        if(typeof currentProtection==='string'&&currentProtection!==(owner??previousProtection))return;
+        if(owner&&previousProtection===null){
+          try{restorePendingProtection(sessionId,owner);}
+          catch{protectionError='排程已存於本機，但無法更新待確認保護。請完成待確認資料。';}
+        }
         if(!isCurrent())return;
         if(savedUpload)setUploadMetadata(savedUpload);
-        setNotice(`每日排程已整理並保存在本機：可用 ${result.ready.length} 筆，待確認 ${result.pending.length} 筆。`);
+        if(protectionError)setError(protectionError);
+        else setNotice(`每日排程已整理並保存在本機：可用 ${result.ready.length} 筆，待確認 ${result.pending.length} 筆。`);
       }catch(error){
-        if(isCurrent())setError(`排程已存於本機，但上傳狀態無法更新。${hasPending?'請先完成待確認資料。':''}${friendlyError(error)}`);
+        const currentProtection=readPendingProtection(sessionId);
+        if(typeof currentProtection==='string'&&currentProtection!==(owner??previousProtection))return;
+        if(isCurrent())setError(protectionError||`排程已存於本機，但上傳狀態無法更新。${hasPending?'請先完成待確認資料。':''}${friendlyError(error)}`);
       }
     }catch(e){if(isCurrent())setError(friendlyError(e));}
   };
@@ -162,7 +206,8 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
   const resolve=(row:PreparedPerson)=>{
     const valid=row.employeeNo&&row.name&&row.scheduleDate&&row.slot&&row.item;
     if(!valid){setError('請先補齊工號、姓名、日期、時段與項目。');return;}
-    if(hasUnsavedPendingChanges(current.id)&&pending.length===1){
+    const protection=readPendingProtection(current.id);
+    if(protection!==null&&pending.length===1){
       const scope=scopeRef.current;
       const isCurrent=()=>active.current&&scopeRef.current===scope&&(canUpload?.()??true);
       if(!isCurrent()||busy)return;
@@ -171,8 +216,14 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
         try{
           const next=[...prepared,{...row,issues:[],confirmed:true}].map((value,index)=>({...value,sequence:index+1}));
           await replacePreparedSchedule(current.id,next);
-          markUnsavedPendingChanges(current.id,false);
-          if(isCurrent()){setPrepared(next);setPending([]);setError('');}
+          if(isCurrent()){setPrepared(next);setPending([]);}
+          try{
+            if(typeof protection==='string')restorePendingProtection(current.id,protection);
+          }catch{
+            if(isCurrent())setError('排程已存於本機，但無法解除待確認保護。請重新匯入每日排程。');
+            return;
+          }
+          if(isCurrent())setError('');
         }catch(error){if(isCurrent())setError(`本機排程儲存失敗：${friendlyError(error)}`);}
         finally{if(active.current&&scopeRef.current===scope)setBusy(false);}
       });
@@ -182,8 +233,9 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
     setPending(value=>value.filter(item=>item.localId!==row.localId));setError('');
   };
   const complete=loadedScope===rosterScope&&!pendingUnconfirmed&&pending.length===0&&prepared.length>0;
+  const canUsePrepared=()=>complete&&!selectionPending.current&&readPendingProtection(current.id)===null;
   const uploadSchedule=async()=>{
-    if(!complete||selectionPending.current)return;
+    if(!canUsePrepared())return;
     if(canUpload&&!canUpload())return;
     if(!confirm('此版本將上傳至雲端，但不包含身分證。確定繼續？'))return;
     const sessionId=current.id;
@@ -193,7 +245,7 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
     setBusy(true);setError('');
     let succeeded=false;
     try{
-      const result=await uploadPreparedSchedule(sessionId,rows,()=>isCurrent()&&(canUpload?.()??true));
+      const result=await uploadPreparedSchedule(sessionId,rows,()=>isCurrent()&&canUsePrepared()&&(canUpload?.()??true));
       succeeded=true;
       // Capture the submitted content, including existing rows skipped by the upload service.
       const metadata:PreparedUploadMetadata={sessionId,lastUploadedAt:new Date().toISOString(),lastUploadedCount:rows.length,uploadedPreparedSignature:signature};
@@ -216,13 +268,13 @@ export function RosterManager({current,participants,canUpload,onUploaded,setNoti
       <div className="grid gap-3 md:grid-cols-3"><Step n="1" title="廠商提供大名單" status={masterReadFailed?'已保存在本機・等待重新讀取':master.length?`已保存在本機・${master.length} 筆`:'尚未匯入'} active={masterReadFailed||master.length>0}/><Step n="2" title="每日排程" status={prepared.length||pending.length?`已匯入・共 ${prepared.length+pending.length} 筆`:'尚未匯入'} active={prepared.length+pending.length>0}/><Step n="3" title="我們整理後的排程" status={pending.length?`待確認 ${pending.length} 筆`:complete?`已產生・${prepared.length} 筆`:'尚未產生'} active={complete}/></div>
     </section>
     {error&&!replacement&&<div role="alert" className="flex max-h-80 items-start gap-2 overflow-y-auto rounded-xl border border-red-200 bg-red-50 p-4 text-red-800"><AlertTriangle className="mt-0.5 shrink-0" size={20}/><span className="min-w-0 whitespace-pre-line break-words">{error}</span></div>}
-    {pendingUnconfirmed&&!pending.length&&!error&&<p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">請重新匯入每日排程並確認待確認資料，再匯出或上傳。</p>}
+    {pendingUnconfirmed&&!pending.length&&!error&&<p role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">{pendingProtection===undefined?'無法讀取待確認保護，請重新開啟名單管理後重試。':'請重新匯入每日排程並確認待確認資料，再匯出或上傳。'}</p>}
     <div className="grid gap-5 xl:grid-cols-2">
       <div><ImportCard key={rosterScope} kind="master" onTemplateError={setError} processing={busy} title="1. 廠商提供大名單" description="公司健檢期間保存在這台電腦的 IndexedDB，不會上傳雲端。" disabled={importBusy||masterReadFailed||masterLocked||!!replacement||showUnlock} locked={masterLocked} status={masterStatus} onFile={file=>void selectFile('master',file)} onLockClick={masterReadFailed?undefined:()=>{if(importBusy||masterReadFailed||replacement)return;if(masterLocked)setShowUnlock(true);else if(master.length)void setCompanyMasterLocked(current.companyName,true).then(()=>setMasterLockedState(true));}}/>{master.length>0&&<button disabled={busy||!!replacement} className="mt-2 text-sm font-bold text-red-700 disabled:opacity-40" onClick={async()=>{if(!confirm(`只有整間「${current.companyName}」公司健檢結束後才應清除。確定清除本機大名單？`))return;await clearCompanyMaster(current.companyName);setMaster([]);setMasterLockedState(false);setPrepared([]);setPending([]);setNotice('公司本機大名單與鎖定狀態已清除。');}}>整間公司健檢結束，清除本機大名單</button>}</div>
       <ImportCard key={rosterScope} kind="daily" onTemplateError={setError} processing={busy} title="2. 廠商提供資料（每日排程）" description={started?'已有報到紀錄；重新匯入前會警告，雲端既有報到與檢查狀態不會被覆蓋。':'只匯入今天的排程，系統會依工號與大名單比對。'} disabled={importBusy||masterReadFailed||!master.length||!!replacement||showUnlock} status={started?'已有報到・安全增量上傳':prepared.length+pending.length?`已匯入 ${prepared.length+pending.length} 筆`:'尚未匯入'} onFile={file=>void selectFile('daily',file)} uploadStatus={<span role="status" aria-live="polite" className={`inline-block max-w-full rounded-lg px-3 py-1 text-sm font-semibold ${uploaded?needsReupload?'bg-amber-50 text-amber-800':'bg-emerald-50 text-emerald-700':'bg-slate-100 text-slate-600'}`} title={uploaded?`上次成功上傳 ${uploaded.lastUploadedCount} 筆・${formatTaiwan(uploaded.lastUploadedAt)}`:undefined}>{uploaded?needsReupload?'⚠ 排程內容已變更，請重新上傳':`✓ 已上傳 ${uploaded.lastUploadedCount} 筆・${formatTaiwan(uploaded.lastUploadedAt)}`:'尚未上傳'}</span>}>
         <div className="mt-4 border-t border-slate-200 pt-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <button disabled={!complete||importingFile} className="secondary min-h-12 min-w-0 w-full disabled:opacity-40" onClick={async()=>{if(selectionPending.current||!complete)return;try{const {exportPreparedRoster}=await import('./excel');if(active.current)exportPreparedRoster(prepared,current.companyName,current.sessionDate);}catch(e){if(active.current)setError(friendlyError(e));}}}><Download size={18} className="shrink-0"/>匯出整理後 Excel</button>
+            <button disabled={!complete||importingFile} className="secondary min-h-12 min-w-0 w-full disabled:opacity-40" onClick={async()=>{if(!canUsePrepared())return;const scope=scopeRef.current;const isCurrent=()=>active.current&&scopeRef.current===scope;try{const {exportPreparedRoster}=await import('./excel');if(isCurrent()&&canUsePrepared())exportPreparedRoster(prepared,current.companyName,current.sessionDate);}catch(e){if(isCurrent())setError(friendlyError(e));}}}><Download size={18} className="shrink-0"/>匯出整理後 Excel</button>
             <button disabled={!complete||busy} className="primary min-h-12 min-w-0 w-full disabled:opacity-40" onClick={()=>void uploadSchedule()}><Upload size={18} className="shrink-0"/>{uploaded?'重新上傳今日排程':'確認並上傳今日排程'}</button>
           </div>
           <p className="mt-3 text-sm text-slate-600">下載檔<strong>包含完整身分證</strong>，只會在您主動操作時產生。上傳至雲端的版本<strong>不包含身分證</strong>；完整大名單也不會上傳。</p>
