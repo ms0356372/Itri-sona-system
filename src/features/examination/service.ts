@@ -10,7 +10,17 @@ type ExaminationRow={id:string;participant_id:string;round_no:number;room_id:str
 const mapExamination=(row:ExaminationRow):Examination=>({id:row.id,participantId:row.participant_id,roundNo:row.round_no,roomId:row.room_id===null?null:normalizeRoomId(row.room_id),startedAt:row.started_at,completedAt:row.completed_at,durationSeconds:row.duration_seconds,selectedItems:(row.selected_items??[]) as UltrasoundItemName[],actualItems:row.actual_items as UltrasoundItemName[],itemCount:row.item_count,status:row.status});
 
 export async function getExamination(participantId:string){const{data,error}=await requireSupabase().from('examinations').select('*').eq('participant_id',participantId).in('status',['waiting','in_progress']).order('round_no',{ascending:false}).limit(1).maybeSingle();if(error)throw error;return data?mapExamination(data as ExaminationRow):null;}
-export async function getRoomExamination(sessionId:string,roomId:string){const{data,error}=await requireSupabase().from('examinations').select('*,participants!inner(session_id)').eq('participants.session_id',sessionId).in('room_id',getRoomAliases(roomId)).eq('status','in_progress').maybeSingle();if(error)throw error;return data?mapExamination(data as unknown as ExaminationRow):null;}
+export async function getRoomExamination(sessionId:string,roomId:string){
+  // Scope to the session first so PostgreSQL can use the existing per-person
+  // in-progress index instead of scanning examinations across sessions under RLS.
+  const {data,error}=await requireSupabase().from('participants').select('examinations!inner(*)')
+    .eq('session_id',sessionId).eq('examinations.status','in_progress')
+    .in('examinations.room_id',getRoomAliases(roomId)).limit(2);
+  if(error)throw error;
+  const rounds=(data as {examinations:ExaminationRow[]}[]).flatMap(person=>person.examinations);
+  if(rounds.length>1)throw new Error('multiple_examinations');
+  return rounds.length?mapExamination(rounds[0]):null;
+}
 // A batch of 200 UUIDs bounds the encoded IN filter below 8 KB and
 // leaves room for the returned Content-Location header. The session join
 // was measured separately and incurred a much more expensive RLS plan.
