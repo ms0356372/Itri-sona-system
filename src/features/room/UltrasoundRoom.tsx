@@ -1,5 +1,5 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
-import {ArrowLeft,Check,ChevronDown,ChevronUp,Clock,Eye,EyeOff,FileSpreadsheet,FolderLock,Pause,Play,SlidersHorizontal,Square,Trash2,Upload,X} from 'lucide-react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {ArrowLeft,Check,ChevronDown,ChevronUp,Clock,Eye,EyeOff,FileSpreadsheet,FolderLock,Pause,Play,SlidersHorizontal,Square,Trash2,X} from 'lucide-react';
 import type {Examination,HistoricalRecord,HistoryImportSummary,Participant,Session} from '../../types';
 import {demoHistory,ultrasoundItems,type HistoryVisit,type UltrasoundItem} from './demoData';
 import {clearHistory,findHistoryByEmployeeNo,findHistoryByNationalId,historyStats,importHistory} from '../history/db';
@@ -21,6 +21,9 @@ import {createRefreshCoalescer,type RefreshCoalescer} from '../sync/refresh';
 import {getQueueNumber,isSimpleSession} from '../workflow/mode';
 import {useWaitingQueue} from '../workflow/useWaitingQueue';
 import {ImportFormatHelp} from '../import-help/ImportFormatHelp';
+import {ExcelFilePicker} from '../import-help/ExcelFilePicker';
+import {usePreventFileDropNavigation} from '../import-help/excelSelection';
+import {runHistoryOperation,useHistoryOperation} from '../history/localOperation';
 
 const demoPatient:Participant={id:'demo-patient',sessionId:'demo-session',sequence:15,employeeNo:'B30040',name:'王小明（虛構）',gender:'男',slot:'07:30～08:00',groupCode:'A',plannedItems:[],checkinNo:'A15',status:'等候中',checkedInAt:new Date().toISOString(),calledAt:null,note:'',updatedAt:''};
 const formatElapsed=(seconds:number)=>[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
@@ -37,7 +40,7 @@ const roomError=(error:unknown)=>{
 };
 type RoomWorkspace={mode:'nationalId'|'employeeNo'|'list';query:string;selected:Participant|null;localPerson:{name:string;employeeNo:string}|null;records:HistoricalRecord[];items:UltrasoundItem[];expanded:UltrasoundItem[];examination:Examination|null;showTimer:boolean;clockOffset:number;confirming:boolean;actualItems:UltrasoundItem[];message:string};
 
-export function UltrasoundRoom({current,participants,participantsReady=true,onChanged=async()=>undefined,claimState}:{current:Session|null;participants:Participant[];participantsReady?:boolean;onChanged?:()=>Promise<void>;claimState?:RoomClaimState}){
+export function UltrasoundRoom({current,participants,participantsReady=true,onChanged=async()=>undefined,claimState,historyAccount}:{current:Session|null;participants:Participant[];participantsReady?:boolean;onChanged?:()=>Promise<void>;claimState?:RoomClaimState;historyAccount?:string}){
   const simple=isSimpleSession(current);
   const todayLabel=simple?'今日名單':'今日排程';
   const displayedDemoPatient:Participant=simple?{...demoPatient,queueNumber:15,checkinNo:'15',groupCode:null,slot:null}:demoPatient;
@@ -265,7 +268,7 @@ export function UltrasoundRoom({current,participants,participantsReady=true,onCh
   };
   const history=(item:UltrasoundItem):HistoryVisit[]=>demo?demoHistory[item].slice(0,3):records.filter(record=>record.type===item).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,3).map(record=>({date:record.date,result:record.values.整體結果??record.values.結果??'',details:record.values,labs:record.values}));
   const next=()=>{if(!hasCurrentAccess()||patientActionsDisabled||locked)return;++selectionRequest.current;setSelected(null);setLocalPerson(null);setRecords([]);setItems([]);setExpanded([]);setExamination(null);setQuery('');setMessage('');setTimeout(()=>inputRef.current?.focus(),0);};
-  if(importOpen)return <ImportDialog close={()=>setImportOpen(false)}/>;
+  if(importOpen)return <ImportDialog key={JSON.stringify([historyAccount,current?.id,current?.companyName])} close={()=>setImportOpen(false)}/>;
   const applyUiSettings=(value:UltrasoundUiSettings)=>{setUiSettings(value);saveUltrasoundUiSettings(value);};
   return <section ref={workspaceRef} className={`room-workspace${settingsOpen?' room-settings-open':''}`}>
     <header className="room-toolbar">
@@ -308,36 +311,73 @@ type ImportProgress={fileName:string;fileIndex:number;fileCount:number;stage:str
 type FileImportReport={fileName:string;sourceRows:number;validRecords:number;summary:HistoryImportSummary;errors:string[]};
 const emptySummary=():HistoryImportSummary=>({inserted:0,skipped:0,pending:0,failed:0});
 function ImportDialog({close}:{close:()=>void}){
-  const[stats,setStats]=useState<Awaited<ReturnType<typeof historyStats>>|null>(null);const[busy,setBusy]=useState(false);const[message,setMessage]=useState('');const[summary,setSummary]=useState<HistoryImportSummary>(emptySummary());const[progress,setProgress]=useState<ImportProgress|null>(null);const[reports,setReports]=useState<FileImportReport[]>([]);
-  const reload=()=>historyStats().then(setStats);useEffect(()=>{void reload();},[]);
+  usePreventFileDropNavigation();
+  const active=useRef(true);
+  const operation=useHistoryOperation();
+  const busy=operation!==null;
+  useLayoutEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
+  const[stats,setStats]=useState<Awaited<ReturnType<typeof historyStats>>|null>(null);const[message,setMessage]=useState('');const[summary,setSummary]=useState<HistoryImportSummary>(emptySummary());const[progress,setProgress]=useState<ImportProgress|null>(null);const[reports,setReports]=useState<FileImportReport[]>([]);
+  useLayoutEffect(()=>{
+    let cancelled=false;
+    setStats(null);
+    if(!busy)void historyStats().then(value=>{if(!cancelled)setStats(value);}).catch(()=>{
+      if(!cancelled)setMessage('無法重新讀取本機歷年資料，請重新開啟歷年資料。');
+    });
+    return()=>{cancelled=true;};
+  },[busy]);
   const choose=async(files:File[])=>{
-    setBusy(true);setMessage('');setReports([]);const total=emptySummary();const completed:FileImportReport[]=[];
+    if(!active.current)return;
+    setMessage('');setSummary(emptySummary());setReports([]);setProgress(null);
+    const total=emptySummary();
+    const completed:FileImportReport[]=[];
+    const report=(file:FileImportReport)=>{
+      completed.push(file);
+      for(const key of Object.keys(total) as (keyof HistoryImportSummary)[])total[key]+=file.summary[key];
+      setReports([...completed]);setSummary({...total});
+    };
     try{
       for(let fileIndex=0;fileIndex<files.length;fileIndex++){
-        const file=files[fileIndex];const update=(stage:string,processed=0,rowTotal=0)=>setProgress({fileName:file.name,fileIndex:fileIndex+1,fileCount:files.length,stage,processed,total:rowTotal,percent:rowTotal?Math.round(processed/rowTotal*100):0});
+        if(!active.current)return;
+        const file=files[fileIndex];
+        const update=(stage:string,processed=0,rowTotal=0)=>{if(active.current)setProgress({fileName:file.name,fileIndex:fileIndex+1,fileCount:files.length,stage,processed,total:rowTotal,percent:rowTotal?Math.round(processed/rowTotal*100):0});};
         try{
           update('正在讀取 Excel……');
           const parsed=await parseHistoryFile(file,event=>update(event.stage==='reading'?'正在讀取 Excel……':event.stage==='headers'?'正在辨識表頭……':`正在解析第 ${event.processed.toLocaleString()} / ${event.total.toLocaleString()} 列……`,event.processed,event.total));
+          if(!active.current)return;
           if(parsed.missing.length){
             const reason=`無法匯入：${file.name}\n工作表：${parsed.sheetName}\n原因：無法辨識必要表頭。\n已辨識表頭：${parsed.headers.join('、')||'（無）'}\n缺少欄位：${parsed.missing.join('、')}\n請確認 Excel 表頭是否在第一列，或選擇正確工作表。`;
-            total.failed+=parsed.sourceRows||1;completed.push({fileName:file.name,sourceRows:parsed.sourceRows,validRecords:0,summary:{...emptySummary(),failed:parsed.sourceRows||1},errors:[reason]});setReports([...completed]);continue;
+            report({fileName:file.name,sourceRows:parsed.sourceRows,validRecords:0,summary:{...emptySummary(),failed:parsed.sourceRows||1},errors:[reason]});continue;
           }
           update('正在比對既有資料……',0,parsed.records.length);
           const result=await importHistory(parsed.records,file.name,{sourceRows:parsed.sourceRows,onProgress:value=>update(`正在寫入第 ${value.batch} / ${value.batches} 批……`,value.processed,value.total)});
-          result.failed+=parsed.failed;for(const key of Object.keys(total) as (keyof HistoryImportSummary)[])total[key]+=result[key];
-          completed.push({fileName:file.name,sourceRows:parsed.sourceRows,validRecords:parsed.records.length,summary:result,errors:parsed.rowErrors.slice(0,100).map(item=>`第 ${item.row} 列：${item.reason}`)});setReports([...completed]);setSummary({...total});
-        }catch(error){total.failed++;completed.push({fileName:file.name,sourceRows:0,validRecords:0,summary:{...emptySummary(),failed:1},errors:[error instanceof Error?error.message:'無法解析 Excel。']});setReports([...completed]);setSummary({...total});}
+          if(!active.current)return;
+          report({fileName:file.name,sourceRows:parsed.sourceRows,validRecords:parsed.records.length,summary:{...result,failed:result.failed+parsed.failed},errors:parsed.rowErrors.slice(0,100).map(item=>`第 ${item.row} 列：${item.reason}`)});
+        }catch(error){
+          if(!active.current)return;
+          report({fileName:file.name,sourceRows:0,validRecords:0,summary:{...emptySummary(),failed:1},errors:[error instanceof Error?error.message:'無法解析 Excel。']});
+        }
       }
       setMessage(completed.some(report=>report.summary.failed||report.errors.length)?'匯入已結束，部分資料未成功；請查看下方摘要。':'匯入完成。');
-    }finally{setBusy(false);setProgress(old=>old?{...old,stage:'匯入完成。',percent:100}:old);await reload();}
+    }finally{if(active.current)setProgress(old=>old?{...old,stage:'匯入完成。',percent:100}:old);}
   };
+  const clearLocalHistory=()=>runHistoryOperation('clear',async()=>{
+    if(!active.current||!stats?.recordCount||!confirm('確定清除本台裝置全部歷年超音波資料？此操作無法復原。'))return;
+    try{
+      await clearHistory();
+      if(!active.current)return;
+      setSummary(emptySummary());setReports([]);setProgress(null);setMessage('本機歷年資料已清除。');
+    }catch(error){if(active.current)setMessage(`本機歷年資料清除失敗：${formatError(error)}`);}
+  });
   return <section className="mx-auto max-w-4xl"><header className="mb-5 flex items-center gap-4 border-b border-slate-200 pb-4"><button className="secondary" onClick={close}><ArrowLeft size={19}/>返回超音波診間</button><div><h2 className="text-2xl font-black">歷年資料管理</h2><p className="text-sm text-slate-600">支援一次選取多份正式健檢結果 Excel。</p></div></header><div className="rounded-2xl bg-white p-6 shadow-sm"><div className="mb-4 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-4"><p className="flex gap-2 font-black text-emerald-950"><FolderLock/>歷年醫療資料只保存在本台裝置</p><p className="mt-2 text-sm text-emerald-900">身分證與歷年結果不會上傳 Supabase。</p></div>
     <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-4"><InfoBlock label="匯入檔案" value={`${stats?.fileCount??0} 份`}/><InfoBlock label="有效紀錄" value={`${stats?.recordCount??0} 筆`}/><InfoBlock label="涵蓋年份" value={stats?.years.join('、')||'—'}/><InfoBlock label="最近匯入" value={stats?.lastImportAt?new Date(stats.lastImportAt).toLocaleString('zh-TW'):'—'}/></div>
     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4"><InfoBlock label="本次新增" value={String(summary.inserted)}/><InfoBlock label="重複略過" value={String(summary.skipped)}/><InfoBlock label="待確認" value={String(summary.pending)}/><InfoBlock label="失敗" value={String(summary.failed)}/></div>
     <div className="mt-5"><ImportFormatHelp kind="history" onError={setMessage}/></div>
-    <label className="secondary w-full cursor-pointer border-dashed border-teal-600"><Upload/>{busy?'匯入處理中…':'選擇多份 Excel'}<input disabled={busy} type="file" accept=".xlsx,.xls" multiple className="sr-only" onChange={e=>{const selected=Array.from(e.target.files??[]);e.target.value='';void choose(selected);}}/></label>
+    <ExcelFilePicker label="選擇歷年資料 Excel" multiple disabled={busy} disabledText={operation==='clear'?'清除處理中…':'匯入處理中…'} onError={setMessage}
+      onFiles={files=>{if(active.current)void runHistoryOperation('import',()=>choose(files));}}
+      className={`secondary w-full border-dashed ${busy?'border-slate-300 bg-slate-50 text-slate-500':'border-teal-600'}`}/>
+    {busy&&<p className="mt-2 text-sm text-slate-600" role="status">歷年資料{operation==='clear'?'清除':'匯入'}尚未完成，請稍候。</p>}
     {progress&&<div className="mt-3 rounded-xl bg-sky-50 p-4" role="status"><b>{progress.fileName}（第 {progress.fileIndex} / {progress.fileCount} 份）</b><p>{progress.stage}</p><p>{progress.processed.toLocaleString()} / {progress.total.toLocaleString()} 筆（{progress.percent}%）</p><div className="mt-2 h-2 overflow-hidden rounded bg-sky-200"><div className="h-full bg-sky-700" style={{width:`${progress.percent}%`}}/></div></div>}
     {message&&<p className="mt-3 whitespace-pre-wrap rounded-xl bg-slate-100 p-3" role="alert">{message}</p>}
-    {reports.map(report=><section key={report.fileName} className="mt-3 rounded-xl border p-4"><h4 className="font-black">{report.fileName}</h4><p className="mt-1 text-sm">來源資料列數：{report.sourceRows}；有效超音波紀錄數：{report.validRecords}；新增成功：{report.summary.inserted}；完全重複略過：{report.summary.skipped}；待人工確認：{report.summary.pending}；失敗：{report.summary.failed}</p>{report.errors.length>0&&<details className="mt-2"><summary className="cursor-pointer font-bold">錯誤摘要（{report.errors.length}）</summary><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{report.errors.map((error,index)=><li className="whitespace-pre-wrap" key={index}>{error}</li>)}</ul></details>}</section>)}
-    <button disabled={busy||!stats?.recordCount} className="secondary mt-5 w-full border-red-300 text-red-800 disabled:opacity-40" onClick={async()=>{if(confirm('確定清除本台裝置全部歷年超音波資料？此操作無法復原。')){await clearHistory();setSummary(emptySummary());setReports([]);setMessage('本機歷年資料已清除。');await reload();}}}><Trash2/>清除本機歷年資料</button>{stats&&!stats.recordCount&&<p className="mt-3 text-center font-bold text-slate-600">本台裝置尚未匯入歷年超音波資料。</p>}{stats&&stats.pending>0&&<p className="mt-3 rounded-xl bg-amber-50 p-3 font-bold text-amber-900">目前有 {stats.pending} 筆同人、同日、同項目但內容不同的待確認資料，未自動覆蓋。</p>}</div></section>;
+    {reports.map((report,index)=><section key={index} className="mt-3 rounded-xl border p-4"><h4 className="font-black">{report.fileName}</h4><p className="mt-1 text-sm">來源資料列數：{report.sourceRows}；有效超音波紀錄數：{report.validRecords}；新增成功：{report.summary.inserted}；完全重複略過：{report.summary.skipped}；待人工確認：{report.summary.pending}；失敗：{report.summary.failed}</p>{report.errors.length>0&&<details className="mt-2"><summary className="cursor-pointer font-bold">錯誤摘要（{report.errors.length}）</summary><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{report.errors.map((error,index)=><li className="whitespace-pre-wrap" key={index}>{error}</li>)}</ul></details>}</section>)}
+    <button disabled={busy||!stats?.recordCount} className="secondary mt-5 w-full border-red-300 text-red-800 disabled:opacity-40" onClick={()=>void clearLocalHistory()}><Trash2/>清除本機歷年資料</button>{stats&&!stats.recordCount&&<p className="mt-3 text-center font-bold text-slate-600">本台裝置尚未匯入歷年超音波資料。</p>}{stats&&stats.pending>0&&<p className="mt-3 rounded-xl bg-amber-50 p-3 font-bold text-amber-900">目前有 {stats.pending} 筆同人、同日、同項目但內容不同的待確認資料，未自動覆蓋。</p>}</div></section>;
 }

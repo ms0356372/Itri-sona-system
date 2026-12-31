@@ -18,6 +18,8 @@ const otherPerson:MasterPerson={...person,employeeNo:'00126',name:'陳小華',na
 const prepared:PreparedPerson={localId:'upload-status-row',sequence:1,employeeNo:person.employeeNo,name:person.name,gender:person.gender,scheduleDate:session.sessionDate,slot:'07:30~08:00',item:person.item,extension:person.extension,nationalId:person.nationalId,originalActivity:person.originalActivity,dailyActivity:person.originalActivity,issues:[],confirmed:true};
 const daily:DailySchedulePerson={sourceRow:2,employeeNo:person.employeeNo,name:person.name,scheduleDate:session.sessionDate,slot:prepared.slot,activity:person.originalActivity,extension:person.extension};
 const otherDaily:DailySchedulePerson={...daily,sourceRow:3,employeeNo:otherPerson.employeeNo,name:otherPerson.name};
+const pendingDaily:DailySchedulePerson={...daily,sourceRow:4,activity:'待確認項目'};
+const protectionKey=(id:string)=>`itri-schedule-pending-unconfirmed:${id}`;
 const upload=vi.mocked(uploadPreparedSchedule);
 const dailyReader=vi.mocked(readDailyFile);
 const actEnvironment=globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean};
@@ -57,12 +59,15 @@ async function successfulUpload(result:ImportResult={inserted:1,skipped:0}){
   await until(()=>onUploaded.mock.calls.length===calls+1);
   await until(()=>!button('重新上傳今日排程').disabled);
 }
-async function importDaily(rows:DailySchedulePerson[]){
+async function selectDaily(rows:DailySchedulePerson[]){
   dailyReader.mockResolvedValueOnce(rows);
-  const calls=notices.mock.calls.length;
   const file=card()!.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(file,'files',{value:[new File(['excel'],'daily.xlsx')],configurable:true});
   await act(async()=>{file.dispatchEvent(new Event('change',{bubbles:true}));});
+}
+async function importDaily(rows:DailySchedulePerson[]){
+  const calls=notices.mock.calls.length;
+  await selectDaily(rows);
   await until(()=>notices.mock.calls.length===calls+1);
 }
 async function remount(current:Session=session){
@@ -83,6 +88,7 @@ describe('標準每日排程的持續上傳狀態',()=>{
     await database.rosterDb.companySettings.clear();
     await database.rosterDb.preparedPeople.clear();
     await database.rosterDb.preparedUploads.clear();
+    localStorage.clear();sessionStorage.clear();
     await database.replaceCompanyMaster(session.companyName,[person,otherPerson]);
     dailyReader.mockReset();upload.mockReset();
     notices=vi.fn();onUploaded=vi.fn().mockResolvedValue(undefined);
@@ -102,6 +108,131 @@ describe('標準每日排程的持續上傳狀態',()=>{
     expect(button('確認並上傳今日排程').disabled).toBe(false);
     expect(await database.getPreparedUpload(session.id)).toBeNull();
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it.each([false,true])('排程已提交、metadata 失敗時顯示新資料（有待確認 %s）',async hasPending=>{
+    await seed();await successfulUpload();
+    const previous=await database.getPreparedUpload(session.id);
+    vi.spyOn(database,'setPreparedUploadPendingChanges').mockRejectedValueOnce(new Error('metadata 故障'));
+    dailyReader.mockResolvedValueOnce([otherDaily,...(hasPending?[{...daily,employeeNo:'MISSING',name:'待確認人員'}]:[])]);
+    const field=card()!.querySelector<HTMLInputElement>('input[type=file]')!;
+    Object.defineProperty(field,'files',{value:[new File(['合成'],'new.xlsx')],configurable:true});
+    await act(async()=>{field.dispatchEvent(new Event('change',{bubbles:true}));});
+    await until(()=>container.textContent?.includes('排程已存於本機，但上傳狀態無法更新')??false);
+    expect((await database.getPreparedSchedule(session.id)).map(row=>row.employeeNo)).toEqual(['00126']);
+    expect(await database.getPreparedUpload(session.id)).toEqual(previous);
+    expect(container.querySelector<HTMLInputElement>('tbody tr input')?.value).toBe('00126');
+    expect(status()?.textContent).toBe('⚠ 排程內容已變更，請重新上傳');
+    expect(button('重新上傳今日排程').disabled).toBe(hasPending);
+    expect(button('匯出整理後 Excel').disabled).toBe(hasPending);
+    if(hasPending){
+      expect(container.textContent).toContain('待確認資料');
+      expect(localStorage.getItem(protectionKey(session.id))).toBeTruthy();
+      sessionStorage.clear();
+      await remount();
+      expect(button('重新上傳今日排程').disabled).toBe(true);
+      expect(container.textContent).toContain('請重新匯入每日排程');
+      await importDaily([otherDaily]);
+    }
+    upload.mockResolvedValueOnce({inserted:1,skipped:0});
+    await click(button('重新上傳今日排程'));
+    await until(()=>upload.mock.calls.length===2);
+    expect(upload.mock.calls[1][1].map(row=>row.employeeNo)).toEqual(['00126']);
+  });
+
+  it('新應用從持久旗標阻止輸出，其他場次不受影響',async()=>{
+    await database.replacePreparedSchedule(session.id,[prepared]);
+    localStorage.setItem(protectionKey(session.id),'previous-import');
+    expect(sessionStorage.length).toBe(0);
+    await mount();
+    expect(container.textContent).toContain('請重新匯入每日排程');
+    for(const label of ['確認並上傳今日排程','匯出整理後 Excel']){
+      expect(button(label).disabled).toBe(true);
+      await click(button(label));
+    }
+    expect(upload).not.toHaveBeenCalled();
+    const other={...session,id:'different-schedule-protection'};
+    await database.replacePreparedSchedule(other.id,[{...prepared,localId:'other-schedule-protection-row'}]);
+    await remount(other);
+    expect(button('確認並上傳今日排程').disabled).toBe(false);
+    expect(localStorage.getItem(protectionKey(session.id))).toBe('previous-import');
+  });
+
+  it.each([null,'old-import'])('交易中止後還原原保護 %s，且先前排程維持不變',async previous=>{
+    await seed();
+    const key=protectionKey(session.id);
+    if(previous)localStorage.setItem(key,previous);
+    vi.spyOn(database,'replacePreparedSchedule').mockImplementationOnce(async()=>{
+      expect(localStorage.getItem(key)).toBeTruthy();
+      expect(localStorage.getItem(key)).not.toBe(previous);
+      throw new Error('合成交易中止');
+    });
+    await selectDaily([otherDaily,pendingDaily]);
+    await until(()=>container.textContent?.includes('合成交易中止')??false);
+    expect(localStorage.getItem(key)).toBe(previous);
+    expect(await database.getPreparedSchedule(session.id)).toEqual([prepared]);
+    expect(await database.getPreparedUpload(session.id)).toBeNull();
+    expect(button('確認並上傳今日排程').disabled).toBe(previous!==null);
+  });
+
+  it('旗標寫入失敗時保留原排程，完整匯入仍可操作',async()=>{
+    await seed();
+    const write=vi.spyOn(Storage.prototype,'setItem').mockImplementationOnce(()=>{throw new DOMException('storage denied');});
+    const replace=vi.spyOn(database,'replacePreparedSchedule');
+    await selectDaily([otherDaily,pendingDaily]);
+    await until(()=>container.textContent?.includes('無法保存待確認保護')??false);
+    expect(write).toHaveBeenCalledOnce();expect(replace).not.toHaveBeenCalled();
+    expect(await database.getPreparedSchedule(session.id)).toEqual([prepared]);
+    expect(button('確認並上傳今日排程').disabled).toBe(false);
+    await importDaily([otherDaily]);
+    expect(button('確認並上傳今日排程').disabled).toBe(false);
+  });
+
+  it('讀取失敗時 handler 擋下匯出及上傳，重新讀取後恢復',async()=>{
+    await seed();
+    const read=Storage.prototype.getItem;
+    const failure=vi.spyOn(Storage.prototype,'getItem').mockImplementation(function(this:Storage,key){
+      if(this===localStorage&&key===protectionKey(session.id))throw new DOMException('storage denied');
+      return read.call(this,key);
+    });
+    await click(button('確認並上傳今日排程'));
+    await click(button('匯出整理後 Excel'));
+    expect(window.confirm).not.toHaveBeenCalled();expect(upload).not.toHaveBeenCalled();
+    await remount();
+    expect(container.textContent).toContain('無法讀取待確認保護');
+    expect(button('匯出整理後 Excel').disabled).toBe(true);
+    failure.mockRestore();
+    await remount();
+    expect(button('匯出整理後 Excel').disabled).toBe(false);
+  });
+
+  it('完整排程已存但解除旗標失敗時保持停用，重試後可恢復',async()=>{
+    await seed();
+    const key=protectionKey(session.id);
+    localStorage.setItem(key,'previous-import');
+    vi.spyOn(Storage.prototype,'removeItem').mockImplementationOnce(()=>{throw new DOMException('storage denied');});
+    await selectDaily([otherDaily]);
+    await until(()=>container.textContent?.includes('無法解除待確認保護')??false);
+    expect(localStorage.getItem(key)).toBe('previous-import');
+    expect((await database.getPreparedSchedule(session.id)).map(row=>row.employeeNo)).toEqual(['00126']);
+    expect(button('匯出整理後 Excel').disabled).toBe(true);
+    await importDaily([otherDaily]);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(button('匯出整理後 Excel').disabled).toBe(false);
+  });
+
+  it('新旗標已建立後，延遲回來的舊上傳狀態不得清除它',async()=>{
+    await seed();
+    let finish!:()=>void;
+    const update=vi.spyOn(database,'setPreparedUploadPendingChanges').mockImplementationOnce(()=>new Promise(resolve=>{finish=()=>resolve(null);}));
+    await selectDaily([otherDaily,pendingDaily]);
+    await until(()=>update.mock.calls.length===1);
+    const key=protectionKey(session.id);
+    expect(localStorage.getItem(key)).toBeTruthy();
+    localStorage.setItem(key,'newer-import');
+    await act(async()=>{finish();});
+    expect(localStorage.getItem(key)).toBe('newer-import');
+    expect(notices).not.toHaveBeenCalled();
   });
 
   it('151 筆真正上傳成功後顯示綠色筆數與台灣時間，並保留可重新上傳的按鈕',async()=>{

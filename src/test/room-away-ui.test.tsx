@@ -4,7 +4,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {UltrasoundRoom} from '../features/room/UltrasoundRoom';
 import {downloadImportTemplate} from '../features/import-help/templates';
 import {parseHistoryFile} from '../features/history/import';
-import {importHistory} from '../features/history/db';
+import {clearHistory,importHistory} from '../features/history/db';
 import type {Examination,HistoricalRecord,Participant,RoomState,Session} from '../types';
 import type {RoomClaimState} from '../features/room/useRoomClaims';
 
@@ -176,6 +176,108 @@ describe('超音波診間暫時離開',()=>{
     expect(changed).not.toHaveBeenCalled();
     expect(input.disabled).toBe(false);
     expect(container.textContent).toContain('身分證與歷年結果不會上傳 Supabase');
+  });
+
+  it('歷年拖放多份以原順序處理，忙碌時擋住原生選檔，移場不處理舊事件',async()=>{
+    await render();await click(button('歷年資料'));
+    const input=container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const first=new File(['workbook'],'first.XLS');
+    const second=new File(['workbook'],'second.xlsx');
+    const parsed={sheetName:'合成',headers:[],missing:[],records:[],sourceRows:0,failed:0,rowErrors:[]};
+    let finish!:(value:typeof parsed)=>void;
+    vi.mocked(parseHistoryFile).mockReset().mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;})).mockResolvedValue(parsed);
+    vi.mocked(importHistory).mockReset().mockResolvedValue({inserted:0,skipped:0,pending:0,failed:0});
+    const drop=(target:HTMLInputElement,files:File[])=>{
+      const event=new Event('drop',{bubbles:true,cancelable:true});
+      Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files}});
+      target.parentElement!.dispatchEvent(event);
+    };
+    await act(async()=>{
+      drop(input,[first,second]);
+      Object.defineProperty(input,'files',{value:[second],configurable:true});
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    expect(parseHistoryFile).toHaveBeenCalledExactlyOnceWith(first,expect.any(Function));
+    expect(input.disabled).toBe(true);
+    await act(async()=>{finish(parsed);});
+    expect(vi.mocked(parseHistoryFile).mock.calls.map(([current])=>current)).toEqual([first,second]);
+    expect(importHistory).toHaveBeenCalledTimes(2);
+    expect(input.disabled).toBe(false);
+
+    vi.mocked(parseHistoryFile).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    await act(async()=>{drop(input,[first,second]);});
+    await render([],{...session,id:'new-history-session'});
+    await act(async()=>{finish(parsed);});
+    expect(importHistory).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(parseHistoryFile).mock.calls.map(([current])=>current)).toEqual([first,second,first]);
+    expect(container.textContent).not.toContain('first.XLS');
+  });
+
+  it('第一批已提交時切場與重開，等資料庫完成才可用 UI 清除及匯入新公司',async()=>{
+    const store=await vi.importActual<typeof import('../features/history/db')>('../features/history/db');
+    await store.clearHistory();
+    const rows=Array.from({length:601},(_,index)=>history({employeeNo:String(index).padStart(5,'0'),name:'合成甲',nationalId:''}));
+    const parsed={sheetName:'合成',headers:[],missing:[],records:rows,sourceRows:rows.length,failed:0,rowErrors:[]};
+    const next=history({employeeNo:'00000',name:'合成乙',nationalId:'',date:'2026-01-01',sourceFile:'next.xlsx'});
+    vi.mocked(parseHistoryFile).mockReset().mockResolvedValueOnce(parsed).mockResolvedValue({...parsed,records:[next],sourceRows:1});
+    vi.mocked(importHistory).mockReset().mockImplementation(store.importHistory);
+    vi.mocked(clearHistory).mockReset().mockImplementation(store.clearHistory);
+    remote.stats.mockImplementation(store.historyStats);
+    vi.spyOn(window,'confirm').mockReturnValue(true);
+    const transaction=store.db.transaction.bind(store.db);
+    let unblock!:()=>void;
+    const barrier=new Promise<void>(resolve=>{unblock=resolve;});
+    let held=false;
+    const spy=vi.spyOn(store.db,'transaction').mockImplementation((async (...args:Parameters<typeof transaction>)=>{
+      const value=await transaction(...args);
+      if(!held&&args[0]==='rw'){held=true;await barrier;}
+      return value;
+    }) as typeof store.db.transaction);
+    const select=async(names:string[],drop=false)=>{
+      const input=container.querySelector<HTMLInputElement>('input[type=file]')!;
+      const files=names.map(name=>new File(['合成'],name));
+      const event=new Event(drop?'drop':'change',{bubbles:true,cancelable:true});
+      if(drop)Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files}});
+      else Object.defineProperty(input,'files',{value:files,configurable:true});
+      await act(async()=>{(drop?input.parentElement!:input).dispatchEvent(event);});
+    };
+    const until=async(test:()=>boolean)=>{
+      for(let attempt=0;attempt<150;attempt++){
+        if(test())return;
+        await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+      }
+      expect(test()).toBe(true);
+    };
+    try{
+      await render();await click(button('歷年資料'));
+      await select(['a.xlsx','不應開始.xlsx']);
+      await until(()=>held);
+      expect(await store.db.history.count()).toBe(300);
+      expect(await store.db.historyImports.count()).toBe(0);
+      await render([],{...session,id:'history-second-session',companyName:'合成乙公司'});
+      await click(button('返回超音波診間'));await click(button('歷年資料'));
+      expect(container.textContent).toContain('匯入尚未完成');
+      expect(button('清除本機歷年資料').disabled).toBe(true);
+      await select(['next.xlsx'],true);await select(['next.xlsx']);
+      await click(button('清除本機歷年資料'));
+      expect(clearHistory).not.toHaveBeenCalled();
+      expect(parseHistoryFile).toHaveBeenCalledTimes(1);
+      await act(async()=>{unblock();});
+      await until(()=>!button('清除本機歷年資料').disabled);
+      expect(container.textContent).toContain('601 筆');
+      expect(container.textContent).not.toContain('a.xlsx');
+      expect((await store.db.historyImports.toArray()).map(row=>row.fileName)).toEqual(['a.xlsx']);
+      await click(button('清除本機歷年資料'));
+      await until(()=>container.textContent?.includes('本機歷年資料已清除。')??false);
+      await select(['next.xlsx'],true);
+      await until(()=>container.textContent?.includes('next.xlsx')??false);
+      await until(()=>!container.querySelector<HTMLInputElement>('input[type=file]')!.disabled);
+      expect((await store.findHistoryByEmployeeNo('00000')).map(row=>row.name)).toEqual(['合成乙']);
+      expect(await store.db.pendingHistory.count()).toBe(0);
+      expect((await store.db.historyImports.toArray()).map(row=>row.fileName)).toEqual(['next.xlsx']);
+    }finally{
+      unblock();spy.mockRestore();await store.clearHistory();
+    }
   });
 
   it('localStorage只提供偏好，取得雲端確認前不還原病人或允許診間操作',async()=>{

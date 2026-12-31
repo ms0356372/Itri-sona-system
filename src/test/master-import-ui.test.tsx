@@ -71,6 +71,75 @@ describe('公司大名單更新操作',()=>{
     expect(container.textContent).toContain('大名單已鎖定');
   });
 
+  it.each(['first','replace','merge'] as const)('大名單 %s 提交後讀取失敗，鎖定且不可重複寫入',async mode=>{
+    await render(mode==='first'?[]:oldMaster);
+    const read=vi.spyOn(database,'getCompanyMaster');
+    if(mode==='first')read.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('合成讀取失敗'));
+    const next=[person('00125')];
+    await selectFile(next);
+    if(mode!=='first'){
+      await until(()=>modal()!==null);
+      read.mockRejectedValueOnce(new Error('合成讀取失敗'));
+      if(mode==='replace'){
+        await click(modal()!.querySelector<HTMLInputElement>('input[value="replace"]')!);
+        await click(modal()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+      }
+      await click(button(mode==='replace'?'確認整份取代':'確認增量更新'));
+    }
+    await until(()=>container.textContent?.includes('大名單已儲存並鎖定，但重新讀取失敗')??false);
+    expect(modal()).toBeNull();expect(notices).not.toHaveBeenCalled();
+    const masterCard=container.querySelector('input[aria-label="選擇公司大名單 Excel"]')?.closest('section');
+    expect(masterCard?.textContent).toContain('等待重新讀取');
+    expect(masterCard?.textContent).not.toContain('尚未匯入');
+    expect(await database.isCompanyMasterLocked(session.companyName)).toBe(true);
+    expect((await database.getCompanyMaster(session.companyName)).map(row=>row.employeeNo)).toEqual(mode==='merge'?['A001','A002','A003','00125']:['00125']);
+    for(const file of container.querySelectorAll<HTMLInputElement>('input[type=file]'))expect(file.disabled).toBe(true);
+    const input=container.querySelector<HTMLInputElement>('input[type=file]')!;
+    const event=new Event('drop',{bubbles:true,cancelable:true});
+    Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files:[new File(['合成'],'again.XLS')]}});
+    await act(async()=>{input.parentElement!.dispatchEvent(event);input.dispatchEvent(new Event('change',{bubbles:true}));});
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['standard','simple'] as const)('%s 拖放共用大名單原匯入，鎖定後阻擋新檔',async mode=>{
+    const current={...session,workflowMode:mode};
+    await act(async()=>{root.render(<RosterManager current={current} participants={[]} onUploaded={async()=>{}} setNotice={notices}/>);});
+    const input=container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await until(()=>!input.disabled);
+    const dropped=new File(['excel'],'合成大名單.XLS');
+    const drop=()=>{
+      const event=new Event('drop',{bubbles:true,cancelable:true});
+      Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files:[dropped]}});
+      input.parentElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    upload.mockResolvedValueOnce([person('00125')]);
+    await act(async()=>{drop();drop();});
+    await until(()=>notices.mock.calls.length===1);
+    expect(upload).toHaveBeenCalledExactlyOnceWith(dropped,current.companyName);
+    expect((await database.getCompanyMaster(current.companyName)).map(row=>row.employeeNo)).toEqual(['00125']);
+    expect(await database.isCompanyMasterLocked(current.companyName)).toBe(true);
+    await act(async()=>{drop();});
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('前一公司晚到的選檔解析結果不會儲存或發布到新公司',async()=>{
+    await render();
+    const input=container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await until(()=>!input.disabled);
+    let resolve!: (rows:MasterPerson[])=>void;
+    upload.mockImplementationOnce(()=>new Promise(done=>{resolve=done;}));
+    const event=new Event('drop',{bubbles:true,cancelable:true});
+    Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files:[new File(['excel'],'old.xlsx')]}});
+    await act(async()=>{input.parentElement!.dispatchEvent(event);});
+    await until(()=>typeof resolve==='function');
+    await act(async()=>{root.render(<RosterManager current={{...session,id:'different-session',companyName:'OTHER'}} participants={[]} onUploaded={async()=>{}} setNotice={notices}/>);});
+    await act(async()=>{resolve([person('old-import')]);});
+    expect(await database.getCompanyMaster(session.companyName)).toEqual([]);
+    expect(await database.getCompanyMaster('OTHER')).toEqual([]);
+    expect(modal()).toBeNull();expect(notices).not.toHaveBeenCalled();
+  });
+
   it('預設增量更新並顯示統計；預覽與取消完整保留原資料',async()=>{
     await render(oldMaster);
     const before=await database.getCompanyMaster('ITRI');
