@@ -88,6 +88,9 @@ describe('公司大名單更新操作',()=>{
     }
     await until(()=>container.textContent?.includes('大名單已儲存並鎖定，但重新讀取失敗')??false);
     expect(modal()).toBeNull();expect(notices).not.toHaveBeenCalled();
+    const masterCard=container.querySelector('input[aria-label="選擇公司大名單 Excel"]')?.closest('section');
+    expect(masterCard?.textContent).toContain('等待重新讀取');
+    expect(masterCard?.textContent).not.toContain('尚未匯入');
     expect(await database.isCompanyMasterLocked(session.companyName)).toBe(true);
     expect((await database.getCompanyMaster(session.companyName)).map(row=>row.employeeNo)).toEqual(mode==='merge'?['A001','A002','A003','00125']:['00125']);
     for(const file of container.querySelectorAll<HTMLInputElement>('input[type=file]'))expect(file.disabled).toBe(true);
