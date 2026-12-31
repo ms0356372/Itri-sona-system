@@ -104,6 +104,34 @@ describe('標準每日排程的持續上傳狀態',()=>{
     expect(upload).not.toHaveBeenCalled();
   });
 
+  it.each([false,true])('排程已提交、metadata 失敗時顯示新資料（有待確認 %s）',async hasPending=>{
+    await seed();await successfulUpload();
+    const previous=await database.getPreparedUpload(session.id);
+    vi.spyOn(database,'setPreparedUploadPendingChanges').mockRejectedValueOnce(new Error('metadata 故障'));
+    dailyReader.mockResolvedValueOnce([otherDaily,...(hasPending?[{...daily,employeeNo:'MISSING',name:'待確認人員'}]:[])]);
+    const field=card()!.querySelector<HTMLInputElement>('input[type=file]')!;
+    Object.defineProperty(field,'files',{value:[new File(['合成'],'new.xlsx')],configurable:true});
+    await act(async()=>{field.dispatchEvent(new Event('change',{bubbles:true}));});
+    await until(()=>container.textContent?.includes('排程已存於本機，但上傳狀態無法更新')??false);
+    expect((await database.getPreparedSchedule(session.id)).map(row=>row.employeeNo)).toEqual(['00126']);
+    expect(await database.getPreparedUpload(session.id)).toEqual(previous);
+    expect(container.querySelector<HTMLInputElement>('tbody tr input')?.value).toBe('00126');
+    expect(status()?.textContent).toBe('⚠ 排程內容已變更，請重新上傳');
+    expect(button('重新上傳今日排程').disabled).toBe(hasPending);
+    expect(button('匯出整理後 Excel').disabled).toBe(hasPending);
+    if(hasPending){
+      expect(container.textContent).toContain('待確認資料');
+      await remount();
+      expect(button('重新上傳今日排程').disabled).toBe(true);
+      expect(container.textContent).toContain('請重新匯入每日排程');
+      await importDaily([otherDaily]);
+    }
+    upload.mockResolvedValueOnce({inserted:1,skipped:0});
+    await click(button('重新上傳今日排程'));
+    await until(()=>upload.mock.calls.length===2);
+    expect(upload.mock.calls[1][1].map(row=>row.employeeNo)).toEqual(['00126']);
+  });
+
   it('151 筆真正上傳成功後顯示綠色筆數與台灣時間，並保留可重新上傳的按鈕',async()=>{
     const rows=Array.from({length:151},(_,index)=>({...prepared,localId:`upload-status-${index}`,employeeNo:String(index).padStart(5,'0'),sequence:index+1}));
     await seed(rows);

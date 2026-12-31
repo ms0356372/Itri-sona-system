@@ -71,6 +71,33 @@ describe('公司大名單更新操作',()=>{
     expect(container.textContent).toContain('大名單已鎖定');
   });
 
+  it.each(['first','replace','merge'] as const)('大名單 %s 提交後讀取失敗，鎖定且不可重複寫入',async mode=>{
+    await render(mode==='first'?[]:oldMaster);
+    const read=vi.spyOn(database,'getCompanyMaster');
+    if(mode==='first')read.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('合成讀取失敗'));
+    const next=[person('00125')];
+    await selectFile(next);
+    if(mode!=='first'){
+      await until(()=>modal()!==null);
+      read.mockRejectedValueOnce(new Error('合成讀取失敗'));
+      if(mode==='replace'){
+        await click(modal()!.querySelector<HTMLInputElement>('input[value="replace"]')!);
+        await click(modal()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+      }
+      await click(button(mode==='replace'?'確認整份取代':'確認增量更新'));
+    }
+    await until(()=>container.textContent?.includes('大名單已儲存並鎖定，但重新讀取失敗')??false);
+    expect(modal()).toBeNull();expect(notices).not.toHaveBeenCalled();
+    expect(await database.isCompanyMasterLocked(session.companyName)).toBe(true);
+    expect((await database.getCompanyMaster(session.companyName)).map(row=>row.employeeNo)).toEqual(mode==='merge'?['A001','A002','A003','00125']:['00125']);
+    for(const file of container.querySelectorAll<HTMLInputElement>('input[type=file]'))expect(file.disabled).toBe(true);
+    const input=container.querySelector<HTMLInputElement>('input[type=file]')!;
+    const event=new Event('drop',{bubbles:true,cancelable:true});
+    Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files:[new File(['合成'],'again.XLS')]}});
+    await act(async()=>{input.parentElement!.dispatchEvent(event);input.dispatchEvent(new Event('change',{bubbles:true}));});
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['standard','simple'] as const)('%s 拖放共用大名單原匯入，鎖定後阻擋新檔',async mode=>{
     const current={...session,workflowMode:mode};
     await act(async()=>{root.render(<RosterManager current={current} participants={[]} onUploaded={async()=>{}} setNotice={notices}/>);});

@@ -266,7 +266,7 @@ export default function App(){
       if(!canManageRegistration())return;await reloadSessions();if(!canManageRegistration())return;
       if(refreshTarget)await reloadParticipants(refreshTarget);
       registrationNotice(message);
-    }} setNotice={registrationNotice}/>:effectivePage==='console'?<UltrasoundConsole canRoom={access.permissions?.canRoom===true} current={current} participants={currentParticipants} participantsReady={participantsReady} onChanged={()=>reloadParticipants(current)} onError={message=>setNotice('操作失敗：'+friendlyError(message))}/>:<UltrasoundRoom current={current} participants={currentParticipants} participantsReady={participantsReady} claimState={roomClaims} onChanged={()=>reloadParticipants(current)}/>}
+    }} setNotice={registrationNotice}/>:effectivePage==='console'?<UltrasoundConsole canRoom={access.permissions?.canRoom===true} current={current} participants={currentParticipants} participantsReady={participantsReady} onChanged={()=>reloadParticipants(current)} onError={message=>setNotice('操作失敗：'+friendlyError(message))}/>:<UltrasoundRoom historyAccount={auth.user.id} current={current} participants={currentParticipants} participantsReady={participantsReady} claimState={roomClaims} onChanged={()=>reloadParticipants(current)}/>}
   </Shell>;
 }
 
