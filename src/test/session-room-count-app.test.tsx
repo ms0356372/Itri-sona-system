@@ -8,7 +8,7 @@ const remote=vi.hoisted(()=>({
   permissions:{userId:'staff-1',loginEmail:'staff@example.test',displayName:'',canRegistration:true,canConsole:true,canRoom:true,isActive:true},
   sessions:[] as Session[],listeners:new Set<()=>void>(),
   getSession:vi.fn(),onAuthStateChange:vi.fn(),unsubscribeAuth:vi.fn(),
-  listSessions:vi.fn(),createSession:vi.fn(),updateSessionRoomCount:vi.fn(),listParticipants:vi.fn(),
+  listSessions:vi.fn(),getSessionForBatchDelete:vi.fn(),listRooms:vi.fn(),createSession:vi.fn(),updateSessionRoomCount:vi.fn(),listParticipants:vi.fn(),
   subscribeParticipants:vi.fn(),subscribeSessions:vi.fn(),unsubscribeSessions:vi.fn(),
 }));
 vi.mock('../lib/supabase',()=>{
@@ -29,7 +29,7 @@ vi.mock('../lib/time',async importOriginal=>({
   ...await importOriginal<typeof import('../lib/time')>(),
   taiwanToday:vi.fn(),
 }));
-vi.mock('../features/sessions/service',()=>({listSessions:remote.listSessions,createSession:remote.createSession,updateSessionRoomCount:remote.updateSessionRoomCount}));
+vi.mock('../features/sessions/service',()=>({listSessions:remote.listSessions,getSessionForBatchDelete:remote.getSessionForBatchDelete,createSession:remote.createSession,updateSessionRoomCount:remote.updateSessionRoomCount}));
 vi.mock('../features/schedule/service',()=>({listParticipants:remote.listParticipants}));
 vi.mock('../features/sync/realtime',()=>({subscribeParticipants:remote.subscribeParticipants,subscribeSessions:remote.subscribeSessions}));
 vi.mock('../features/roster/RosterManager',()=>({RosterManager:()=>null}));
@@ -39,12 +39,14 @@ vi.mock('../features/console/Console',()=>({UltrasoundConsole:({current}:{curren
 vi.mock('../features/room/UltrasoundRoom',()=>({UltrasoundRoom:({current}:{current:Session|null})=><output data-current-room-count={current?.roomCount??4}>診間場次：{current?.id}</output>}));
 vi.mock('../features/room/useRoomClaims',()=>({useRoomClaims:()=>({roomId:null,claims:[],isOwned:false,claimConfirmed:false,loading:false,busy:false,error:'',warning:'',allOccupied:false,selectRoom:vi.fn(),refresh:vi.fn(),release:async()=>true})}));
 vi.mock('../features/room/RoomStatusOverview',()=>({RoomStatusOverview:({sessionId,roomCount}:{sessionId:string;roomCount?:number|null})=><output data-overview-session={sessionId} data-current-room-count={roomCount??4}/> }));
+vi.mock('../features/room/service',()=>({listRooms:remote.listRooms}));
 vi.mock('../features/sessions/management',()=>({clearSessionSchedule:vi.fn(),deleteSession:vi.fn()}));
 vi.mock('../features/examination/service',()=>({listExaminations:vi.fn()}));
 vi.mock('../features/export/sessionExport',()=>({downloadCheckinReport:vi.fn(),downloadUltrasoundReport:vi.fn()}));
 
 import App from '../App';
 import {taiwanToday} from '../lib/time';
+import {signOut} from '../features/auth/service';
 import {listExaminations} from '../features/examination/service';
 import {clearPreparedSchedule} from '../features/roster/db';
 import {clearSessionSchedule,deleteSession} from '../features/sessions/management';
@@ -121,15 +123,20 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
   beforeEach(()=>{
     vi.mocked(taiwanToday).mockReset().mockReturnValue(TEST_TODAY);
     actEnvironment.IS_REACT_ACT_ENVIRONMENT=true;apps=[];localStorage.clear();remote.listeners.clear();
+    remote.permissions={userId:'staff-1',loginEmail:'staff@example.test',displayName:'',canRegistration:true,canConsole:true,canRoom:true,isActive:true};
     for(const value of Object.values(remote))if(typeof value==='function'&&'mockReset' in value)value.mockReset();
     remote.sessions=[session()];
     remote.getSession.mockResolvedValue({data:{session:{user:{id:'staff-1',email:'staff@example.test'}}}});
     remote.onAuthStateChange.mockReturnValue({data:{subscription:{unsubscribe:remote.unsubscribeAuth}}});
     remote.listSessions.mockImplementation(async()=>remote.sessions.map(value=>({...value})));
     remote.listParticipants.mockResolvedValue([]);
+    remote.getSessionForBatchDelete.mockImplementation(async(id:string)=>remote.sessions.find(value=>value.id===id)??null);
+    remote.listRooms.mockResolvedValue([]);
+    vi.mocked(listExaminations).mockReset().mockResolvedValue([]);
     vi.mocked(clearPreparedSchedule).mockReset().mockResolvedValue(0);
     vi.mocked(clearSessionSchedule).mockReset().mockResolvedValue(undefined);
     vi.mocked(deleteSession).mockReset().mockResolvedValue(undefined);
+    vi.mocked(signOut).mockReset().mockResolvedValue({error:null});
     remote.subscribeParticipants.mockReturnValue(()=>undefined);
     remote.subscribeSessions.mockImplementation((listener:()=>void)=>{
       remote.listeners.add(listener);
@@ -142,6 +149,162 @@ describe('App 場次診間數量建立及跨裝置同步',()=>{
     remote.updateSessionRoomCount.mockImplementation(async(id:string,roomCount:number)=>{
       const value=remote.sessions.find(item=>item.id===id)!;value.roomCount=roomCount;return {...value};
     });
+  });
+
+  const old=(id:string,day:string,patch:Partial<Session>={})=>session({id,sessionDate:`2026-10-${day}`,...patch});
+  async function enterBatch(container:HTMLElement){
+    await manage(container);
+    const past=Array.from(container.querySelectorAll('button')).find(element=>element.textContent?.startsWith('過去場次（'))!;
+    await act(async()=>{past.click();});
+    await click(container,'批次管理');
+  }
+  const searchField=(container:HTMLElement)=>container.querySelector<HTMLInputElement>('[aria-label="搜尋公司名稱"]')!;
+  const rowBoxes=(container:HTMLElement)=>Array.from(container.querySelectorAll<HTMLInputElement>('[aria-label="場次列表"] input'));
+  const batchDialog=(container:HTMLElement)=>container.querySelector<HTMLDialogElement>('dialog[open]')!;
+  const chosen=(container:HTMLElement)=>rowBoxes(container).filter(box=>box.checked).map(box=>box.value);
+  const selectAll=async(container:HTMLElement)=>{
+    const label=Array.from(container.querySelectorAll('label')).find(element=>element.textContent==='全選目前搜尋結果')!;
+    await act(async()=>{label.querySelector('input')!.click();});
+  };
+  async function confirmBatch(dialog:HTMLElement,label='確認批次刪除'){
+    await input(dialog.querySelector('input')!,'刪除場次');
+    await click(dialog,label);
+  }
+
+  it('批次搜尋不分大小寫，僅全選符合結果的舊場次，取消與改搜尋不刪除',async()=>{
+    remote.sessions=[session(),old('itri-most-recent','06'),old('itri-other-date','04',{companyName:'ITRI 北區',workflowMode:'simple'}),old('other','05',{companyName:'OTHER'}),old('closing','03',{status:'closing'}),old('future','09')];
+    const container=await mount();
+    await enterBatch(container);
+    await input(searchField(container),' itri ');
+    await selectAll(container);
+    expect(chosen(container)).toEqual(['itri-most-recent','itri-other-date']);
+    expect(rowBoxes(container).find(box=>box.value==='closing')?.disabled).toBe(true);
+    expect(container.querySelector('[aria-label="當前選取場次"]')?.textContent).toContain(TEST_TODAY);
+    await act(async()=>{rowBoxes(container)[1].click();});
+    await click(container,'批次刪除場次');
+    expect(batchDialog(container).querySelectorAll('li')).toHaveLength(1);
+    expect(batchDialog(container).textContent).toContain('2026-10-06');
+    await click(batchDialog(container),'取消');
+    await input(searchField(container),'Tri');
+    expect(chosen(container)).toEqual([]);
+    await selectAll(container);
+    await click(container,'退出批次管理');
+    await click(container,'批次管理');
+    expect(chosen(container)).toEqual([]);
+    expect(deleteSession).not.toHaveBeenCalled();
+  });
+
+  it('刷新只移除不存在或不符合的選取，新增場次不會自動選取',async()=>{
+    const removed=old('removed','06'),keep=old('keep','05'),closing=old('closing','04');
+    remote.sessions=[session(),removed,keep,closing];
+    const container=await mount();await enterBatch(container);await selectAll(container);
+    remote.sessions=[session(),keep,{...closing,status:'closing'},old('new','03')];
+    await broadcast();
+    expect(chosen(container)).toEqual(['keep']);
+    remote.sessions=[...remote.sessions,removed];
+    await broadcast();
+    expect(chosen(container)).toEqual(['keep']);
+    await click(container,'返回報到站');await enterBatch(container);
+    expect(chosen(container)).toEqual([]);
+  });
+
+  it('固定快照循序刪除，部分成功，失敗重試只處理相同 UUID，原工作場次不切換',async()=>{
+    const first=old('first','06'),second=old('second','05'),third=old('third','04'),fourth=old('fourth','03');
+    remote.sessions=[session(),first,second,third,fourth];
+    remote.listParticipants.mockImplementation(async(id:string)=>id===third.id?[{...participant(id),status:'等候中'}]:[]);
+    vi.mocked(deleteSession).mockImplementation(async id=>{
+      if(id===second.id)throw {code:'23503',message:'測試雲端拒絕'};
+      remote.sessions=remote.sessions.filter(value=>value.id!==id);
+    });
+    vi.mocked(clearPreparedSchedule).mockRejectedValueOnce(new Error('本機測試錯誤'));
+    const container=await mount();await enterBatch(container);await selectAll(container);
+    await click(container,'批次刪除場次');const dialog=batchDialog(container);
+    const newArrival=old('new','02');remote.sessions.push(newArrival);await broadcast();
+    await confirmBatch(dialog);
+    expect(vi.mocked(deleteSession).mock.calls).toEqual([['first'],['second'],['fourth']]);
+    expect(vi.mocked(clearPreparedSchedule).mock.calls).toEqual([['first'],['fourth']]);
+    expect(dialog.textContent).toContain('刪除成功 1 場');
+    expect(dialog.textContent).toContain('跳過 1 場');
+    expect(dialog.textContent).toContain('雲端刪除失敗 1 場');
+    expect(dialog.textContent).toContain('雲端已刪除，本機清除失敗 1 場');
+    expect(localStorage.getItem('itri-current-session')).toBe('session-a');
+    await click(dialog,'重試本機清除');
+    expect(deleteSession).toHaveBeenCalledTimes(3);
+    expect(clearPreparedSchedule).toHaveBeenLastCalledWith(first.id);
+    vi.mocked(deleteSession).mockImplementation(async id=>{remote.sessions=remote.sessions.filter(value=>value.id!==id);});
+    await confirmBatch(dialog,'確認重試');
+    expect(deleteSession).toHaveBeenLastCalledWith(second.id);
+    expect(dialog.textContent).toContain('刪除成功 3 場');
+    expect(remote.sessions.map(value=>value.id)).toEqual(['session-a','third','new']);
+  });
+
+  it('回覆丟失停止後續派送，重新確認只重試未處理的場次',async()=>{
+    remote.sessions=[session(),old('unknown','06'),old('pending','05')];
+    vi.mocked(deleteSession).mockRejectedValueOnce(new Error('Failed to fetch'));
+    const container=await mount();await enterBatch(container);await selectAll(container);
+    await click(container,'批次刪除場次');const dialog=batchDialog(container);
+    await confirmBatch(dialog);
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith('unknown');
+    expect(clearPreparedSchedule).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('雲端結果未確認 1 場');
+    expect(dialog.textContent).toContain('尚未處理 1 場');
+    await confirmBatch(dialog,'確認重試');
+    expect(vi.mocked(deleteSession).mock.calls).toEqual([['unknown'],['pending']]);
+    expect(clearPreparedSchedule).toHaveBeenCalledExactlyOnceWith('pending');
+  });
+
+  it('刪除目前選取的過去場次後，移除相符記憶並沿用原今日恢復規則',async()=>{
+    remote.sessions=[session(),old('current-old','06'),old('remain','05')];
+    localStorage.setItem('itri-current-session','current-old');
+    vi.mocked(deleteSession).mockImplementation(async id=>{remote.sessions=remote.sessions.filter(value=>value.id!==id);});
+    const container=await mount();await enterBatch(container);
+    await act(async()=>{rowBoxes(container)[0].click();});
+    await click(container,'批次刪除場次');const dialog=batchDialog(container);
+    await confirmBatch(dialog);
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith('current-old');
+    expect(localStorage.getItem('itri-current-session')).toBe('session-a');
+    expect(container.querySelector('[aria-label="當前選取場次"]')?.textContent).toContain(TEST_TODAY);
+  });
+
+  it('已成功的場次在列表刷新失敗時仍顯示成功，並移除失效選取',async()=>{
+    remote.sessions=[old('current-old','06')];
+    localStorage.setItem('itri-current-session','current-old');
+    const container=await mount();await enterBatch(container);await selectAll(container);
+    await click(container,'批次刪除場次');const dialog=batchDialog(container);
+    remote.listSessions.mockRejectedValueOnce(new Error('無法刷新'));
+    await confirmBatch(dialog);
+    expect(dialog.textContent).toContain('刪除成功 1 場');
+    expect(dialog.textContent).toContain('場次列表刷新失敗');
+    expect(localStorage.getItem('itri-current-session')).toBeNull();
+    expect(container.querySelector('[aria-label="當前選取場次"]')).toBeNull();
+  });
+
+  it.each(['logout','switch','leave','revocation'])('批次刪除在 %s 後不再派送下一筆',async change=>{
+    remote.sessions=[session(),old('in-flight','06'),old('untouched','05')];
+    let finish!:()=>void;
+    vi.mocked(deleteSession).mockImplementationOnce(()=>new Promise<void>(resolve=>{finish=resolve;}));
+    const container=await mount();await enterBatch(container);await selectAll(container);
+    await click(container,'批次刪除場次');const dialog=batchDialog(container);
+    await confirmBatch(dialog);
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith('in-flight');
+    expect(button(dialog,'關閉').disabled).toBe(true);
+    const authCallback=remote.onAuthStateChange.mock.calls[0][0];
+    if(change==='logout'){
+      vi.mocked(signOut).mockImplementationOnce(async()=>{authCallback('SIGNED_OUT',null);return {error:null};});
+      await click(container,'登出');
+    }else if(change==='switch'){
+      remote.permissions={...remote.permissions,userId:'different-user'};
+      await act(async()=>{authCallback('SIGNED_IN',{user:{id:'different-user',email:'next@example.test'}});});
+    }else if(change==='leave'){
+      await act(async()=>{window.dispatchEvent(new PageTransitionEvent('pagehide'));});
+    }else{
+      remote.permissions={...remote.permissions,canRegistration:false};
+    }
+    await act(async()=>{finish();});
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith('in-flight');
+    expect(clearPreparedSchedule).toHaveBeenCalledExactlyOnceWith('in-flight');
+    if(change==='revocation')expect(dialog.textContent).toContain('無法確認報到站權限');
+    if(change==='logout'||change==='switch')expect(batchDialog(container)).toBeNull();
   });
   afterEach(async()=>{
     await act(async()=>{for(const app of apps)app.root.unmount();});
