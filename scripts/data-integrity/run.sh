@@ -57,6 +57,10 @@ done
 
 psql_local -1 < scripts/data-integrity/seed.sql > /dev/null
 psql_local -tAq < scripts/data-integrity/truth.sql > "$workspace/truth.jsonl"
+if [[ ${DI_ROOM_RECOVERY_PROFILE:-0} == 1 ]]; then
+  idle_session=$(psql_local -tAq -c "select md5('fixture session p200')::uuid")
+  DI_REPEATS=3 node scripts/data-integrity/room-recovery-profile.mjs "$idle_session" > "$workspace/room-recovery.jsonl"
+fi
 # Run both versions against one immutable synthetic dataset before any UI writes.
 if [[ -n ${DI_BASE_REPO:-} ]]; then
   DI_TRUTH="$workspace/truth.jsonl" node scripts/data-integrity/benchmark.mjs "$DI_BASE_REPO" base > "$workspace/base.jsonl"
